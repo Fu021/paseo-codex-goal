@@ -1,6 +1,6 @@
 # Codex Goal
 
-Codex Goal shows your goal status and elapsed time beside the composer in each Codex session. Open the Goal panel to set, edit, pause, resume, or clear the current goal.
+Codex Goal shows your goal status and elapsed time beside the composer in each Codex session. Manage the current goal from the panel or in chat through the plugin’s MCP tool.
 
 The plugin reads the session's goal from Codex's local SQLite database and uses Codex's native `/goal` command when you change it. While the agent is running, the timer estimates elapsed time between Codex's recorded updates.
 
@@ -14,7 +14,13 @@ The Goal button shows a distinct icon and color for each state, including when t
 
 On desktop and web, use keyboard shortcuts inside the Goal panel to start or save, edit, pause or resume, open clear confirmation, or retry. Change or unassign shortcuts in Settings → Plugins → Codex Goal. The plugin interface follows Paseo's language, with English and Simplified Chinese available.
 
-Ask Codex in chat to view, pause, resume, or clear the current goal. Starting a new goal clears the old one and resets the timer. Editing or appending keeps the elapsed time. Codex can also resume a blocked goal when you supply what it needs to continue. Enable Paseo tool injection on the host and allow Paseo tools for the Codex provider. Calls follow Codex's MCP approval policy.
+## MCP tool for Codex agents
+
+Since version 0.1.8, the plugin provides `codex_goal_manage` through Paseo’s MCP connection. Codex can call it when you ask in chat to view, create, edit, extend, pause, resume, or clear the current goal. Creating a new goal clears the old one and resets the timer. Editing or appending keeps the elapsed time.
+
+The plugin also instructs Codex to use the tool proactively when you ask it to track complex work or a growing task queue. If a goal is blocked, Codex can check its status and resume it when your reply supplies what it needs to continue. A manually paused goal stays paused until you ask to continue.
+
+Enable Paseo tool injection on the host and allow Paseo tools for the Codex provider. Calls follow Codex’s MCP approval policy.
 
 ## Data access
 
