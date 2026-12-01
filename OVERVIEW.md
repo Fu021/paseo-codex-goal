@@ -20,6 +20,8 @@ Since version 0.1.8, the plugin provides `codex_goal_manage` through Paseo’s M
 
 The plugin also instructs Codex to use the tool proactively when you ask it to track complex work or a growing task queue. If a goal is blocked, Codex can check its status and resume it when your reply supplies what it needs to continue. A manually paused goal stays paused until you ask to continue.
 
+The plugin prompts Codex to keep the active goal concise as milestones are reached or new work arrives. Rewriting the objective keeps the elapsed time.
+
 Enable Paseo tool injection on the host and allow Paseo tools for the Codex provider. Calls follow Codex’s MCP approval policy.
 
 ## Data access

@@ -16,9 +16,15 @@ const newGoalObjective = goalObjective.refine(
   (objective) => Array.from(objective).length <= 4000,
   "The goal cannot exceed 4000 characters.",
 );
+const goalMaintenance = [
+  "Keep the objective as a concise brief for the remaining work. Preserve the overall outcome, user requirements, current blockers, and any completed results needed for the next steps. Remove finished steps, duplicate notes, and stale details.",
+  "Review the objective after a milestone or when new work arrives. If work remains and the brief needs updating, use set to save the full revised objective. Fold new work into that rewrite when the existing objective already needs trimming.",
+  "Use append only for a small independent addition to an objective that is already concise and current. Keep routine progress in the chat.",
+].join(" ");
 const goalInstructions = [
   "Always use the Paseo tool codex_goal_manage for Goal reads, creation, objective edits, appends, pauses, resumptions, and clears in this session. If it is deferred, call tool_search for codex_goal_manage. Do not use get_goal or create_goal, or call update_goal to pause. If the Paseo tool is unavailable, report that the requested operation needs Paseo tool injection instead of switching to a built-in tool.",
-  "Call codex_goal_manage with action kind create for a new Goal, including the first Goal in a fresh session. This replaces an existing Goal and resets its timer. Use set to rewrite the current objective and append to add work, preserving its time.",
+  "Call codex_goal_manage with action kind create for a new Goal, including the first Goal in a fresh session. This replaces an existing Goal and resets its timer. Use set to rewrite the current objective and keep its timer. Both set and append activate the Goal, so defer maintenance edits while a Goal should stay paused or blocked.",
+  goalMaintenance,
   "Use the native update_goal tool only to report actual completion or mark a blocker under Codex's Goal rules.",
   "Proactively use a Goal for complex work or a growing task queue when the user has requested ongoing tracking.",
   "When the user says a missing prerequisite is now available, check the current Goal even if they don't mention it by name. If the Goal is blocked and you can now proceed, call codex_goal_manage with action kind resume before continuing the work. If the tool is deferred, look it up by name. Resume without waiting for a separate request. Leave a deliberately paused Goal paused until the user asks to continue.",
@@ -148,7 +154,8 @@ export default function contribute(server: PluginServerContext) {
       "Use read to check the current objective and state. If the Goal is blocked and the user supplies the missing information or otherwise resolves the blocker, verify that the work can proceed, call resume, and continue the existing Goal without waiting for a separate resume request.",
       "If the blocker remains, explain the concrete condition still needed. For a deliberately paused Goal, wait for the user's request to continue.",
       "Use create when the user explicitly asks to start a new Goal or reset its timer. It clears any existing Goal, including its elapsed time, before starting a new one.",
-      "Use set to rewrite the current objective, including a blocked Goal, or set an objective if none exists. Use append to add work to the current objective. Both preserve elapsed time and activate the Goal, so defer an edit that would reactivate a Goal that should stay paused or blocked.",
+      "Use set to rewrite the current objective, including a blocked Goal, or set an objective if none exists. Both set and append preserve elapsed time and activate the Goal, so defer an edit that would reactivate a Goal that should stay paused or blocked.",
+      goalMaintenance,
       "Use pause or clear only when the user explicitly asks. Report success only after the tool confirms the saved state.",
     ].join(" "),
     input: z.object({
@@ -157,8 +164,14 @@ export default function contribute(server: PluginServerContext) {
           kind: z.literal("create"),
           objective: newGoalObjective.describe("The new Goal's objective. This resets the timer."),
         }),
-        z.object({ kind: z.literal("set"), objective: goalObjective.describe("The full objective to save while keeping the current timer.") }),
-        z.object({ kind: z.literal("append"), objective: z.string().trim().min(1).describe("Only the work to add.") }),
+        z.object({
+          kind: z.literal("set"),
+          objective: goalObjective.describe("The full revised brief, including requirements and remaining work. Keeps the current timer."),
+        }),
+        z.object({
+          kind: z.literal("append"),
+          objective: z.string().trim().min(1).describe("A small independent addition to a concise, current objective."),
+        }),
         z.object({ kind: z.literal("read") }),
         z.object({ kind: z.enum(["pause", "resume", "clear"]) }),
       ]),

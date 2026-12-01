@@ -16,6 +16,8 @@ Ask Codex to “Start a new Goal to run the regression tests” to clear the old
 
 Enable Paseo tool injection under **Settings → your host → Agents** and allow Paseo tools for the Codex provider. Existing sessions pick up the tool when they reopen. The plugin instructs Codex to use `codex_goal_manage` for these chat actions. Codex may ask for approval according to its MCP tool policy. Codex records completion and blockers through its built-in Goal lifecycle.
 
+The plugin prompts Codex to review the goal after a milestone or when new work arrives. Codex can rewrite it to keep the outcome, requirements, and remaining work visible while trimming completed steps. This keeps the same goal and its elapsed time.
+
 ## Keyboard shortcuts
 
 On desktop and web, shortcuts apply while the Goal panel has focus. The defaults are **Enter** to start or save, **Shift+Enter** for a new line, **E** to edit, **P** to pause or resume, **Delete** to open clear confirmation, and **R** to retry after a read or sync failure. On wide layouts, Paseo closes the panel with **Esc**.
