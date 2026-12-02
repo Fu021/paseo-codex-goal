@@ -8,11 +8,17 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: ${{ github.ref == 'refs/heads/main' && 'ci-main-npm-cache' || github.run_id }}
+  cancel-in-progress: false
+
 jobs:
   check:
     name: Check (Node ${{ matrix.node-version }})
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    outputs:
+      npm-cache-key: ${{ steps.cache-config.outputs.key }}
     strategy:
       fail-fast: false
       matrix:
@@ -24,8 +30,87 @@ jobs:
       - uses: actions/setup-node@v7
         with:
           node-version: ${{ matrix.node-version }}
-          cache: npm
-          cache-dependency-path: npm-shrinkwrap.json
+          package-manager-cache: false
+      - name: Calculate npm cache key
+        id: cache-config
+        run: |
+          fingerprint="$(node --input-type=commonjs <<'NODE'
+          const { createHash } = require("node:crypto");
+          const { readFileSync } = require("node:fs");
+          const lock = JSON.parse(readFileSync("npm-shrinkwrap.json", "utf8"));
+          delete lock.version;
+          delete lock.packages[""].version;
+          process.stdout.write(createHash("sha256").update(JSON.stringify(lock)).digest("hex"));
+          NODE
+          )"
+          prefix="node-cache-${RUNNER_OS}-${RUNNER_ARCH,,}-npm-"
+          printf 'key=%s\nprefix=%s\npath=%s\n' \
+            "${prefix}deps-${fingerprint}" "$prefix" "$(npm config get cache)" >> "$GITHUB_OUTPUT"
+      - name: Restore npm download cache
+        id: npm-cache
+        uses: actions/cache/restore@v6
+        with:
+          path: ${{ steps.cache-config.outputs.path }}
+          key: ${{ steps.cache-config.outputs.key }}
+          restore-keys: ${{ steps.cache-config.outputs.prefix }}
       - run: npm ci --ignore-scripts
       - run: npm run typecheck
       - run: npm test
+      - name: Check whether this push is still current
+        id: main
+        if: >-
+          github.event_name == 'push' && github.ref == 'refs/heads/main'
+          && matrix.node-version == 22 && steps.npm-cache.outputs.cache-hit != 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          head_sha="$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq '.object.sha')"
+          if [[ "$head_sha" == "$GITHUB_SHA" ]]; then
+            echo 'current=true' >> "$GITHUB_OUTPUT"
+          fi
+      - name: Save npm download cache
+        if: steps.main.outputs.current == 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: ${{ steps.cache-config.outputs.path }}
+          key: ${{ steps.cache-config.outputs.key }}
+
+  prune-cache:
+    name: Keep current main npm cache
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: check
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: write
+      contents: read
+    env:
+      GH_TOKEN: ${{ github.token }}
+      CACHE_KEY: ${{ needs.check.outputs.npm-cache-key }}
+    steps:
+      - name: Delete stale npm caches
+        shell: bash
+        run: |
+          caches="$(gh api --paginate "repos/$GITHUB_REPOSITORY/actions/caches?per_page=100" |
+            jq -s '[.[].actions_caches[] | select(.key | test("^node-cache-[^-]+-[^-]+-npm-"))]')"
+          head_sha="$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq '.object.sha')"
+          if [[ "$head_sha" != "$GITHUB_SHA" ]]; then
+            exit 0
+          fi
+          keep_id="$(jq -r --arg key "$CACHE_KEY" '
+            [.[] | select(.ref == "refs/heads/main" and .key == $key and .size_in_bytes > 0)]
+            | max_by([.created_at, .id]) | .id // empty
+          ' <<< "$caches")"
+          if [[ -z "$keep_id" ]]; then
+            echo '::error::The current main npm cache is missing.'
+            exit 1
+          fi
+          stale_ids="$(jq -r --argjson keep "$keep_id" '.[] | select(.id != $keep) | .id' <<< "$caches")"
+          for cache_id in $stale_ids; do
+            if ! response="$(gh api --method DELETE "repos/$GITHUB_REPOSITORY/actions/caches/$cache_id" 2>&1)"; then
+              if [[ "$response" != *"(HTTP 404)"* ]]; then
+                printf '%s\n' "$response" >&2
+                exit 1
+              fi
+            fi
+          done
