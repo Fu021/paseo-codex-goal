@@ -11,8 +11,11 @@ const shortcuts = loadTypeScript(new URL("../shared/shortcuts.ts", import.meta.u
 const store = loadTypeScript(new URL("../server/store.ts", import.meta.url), {
   modules: { "../shared/goal": goal },
 });
+const opencode = loadTypeScript(new URL("../server/opencode.ts", import.meta.url), {
+  modules: { "../shared/goal": goal },
+});
 const { default: contribute } = loadTypeScript(new URL("../index.server.ts", import.meta.url), {
-  modules: { "./shared/goal": goal, "./shared/shortcuts": shortcuts, "./server/store": store },
+  modules: { "./shared/goal": goal, "./shared/shortcuts": shortcuts, "./server/store": store, "./server/opencode": opencode },
 });
 
 test("live time counts from the newer of the turn start and the goal update", () => {
@@ -56,6 +59,7 @@ test("goal reads stop estimating on pause, completion, blocking, or turn end and
   const agent = {
     provider: "codex",
     cwd: directory,
+    metadata: {},
     runtimeInfo: { sessionId: "thread" },
     status: "running",
     activeTurn: { startedAt: new Date(turnStart).toISOString() },
@@ -88,6 +92,12 @@ test("goal reads stop estimating on pause, completion, blocking, or turn end and
       ref: () => ({
         refresh: async () => ({ agent }),
         commands: async () => ({ commands: [{ name: "goal", kind: "command" }] }),
+        async setMetadata(patch) {
+          for (const [key, value] of Object.entries(patch)) {
+            if (value === null) delete agent.metadata[key];
+            else agent.metadata[key] = value;
+          }
+        },
         async send(command, options) {
           assert.equal(command, "/goal resume");
           assert.deepEqual(options, { activeTurnBehavior: "steer" });
@@ -102,14 +112,28 @@ test("goal reads stop estimating on pause, completion, blocking, or turn end and
     },
   };
   const read = () => goal.unwrapGoal(handlers.get(goal.readGoal.name)({ agentId: "agent" }, { paseo }));
+  const toolContext = { agent: { id: "agent" }, paseo, signal: new AbortController().signal };
+  const report = (progress, goalId = "goal") => tool.execute({
+    action: { kind: "progress", progress, goalId },
+  }, toolContext);
 
   assert.equal((await read()).liveSeconds, 203);
+  const task = { kind: "task", task: "Running the Node 24 checks" };
+  const blocker = { kind: "blocked", reason: "npm approval is waiting", userAction: "Approve the staged publish" };
+  assert.equal((await report(blocker)).isError, true);
+  const reportedTask = await report(task);
+  assert.equal(reportedTask.structuredContent.goal.objective, "Run checks");
+  assert.equal(reportedTask.structuredContent.goal.seconds, 200);
+  assert.equal(reportedTask.structuredContent.goal.status, "active");
+  assert.deepEqual((await read()).progress, task);
+  assert.equal((await report(task, "old-goal")).isError, true);
   update.run("paused", 204, turnStart + 4_000);
   clock.mock.mockImplementation(() => turnStart + 20_000);
   const paused = await read();
   assert.equal(paused.liveSeconds, null);
   assert.equal(paused.goal.status, "paused");
   assert.equal(paused.goal.seconds, 204);
+  assert.equal(paused.progress, null);
 
   update.run("complete", 205, turnStart + 5_000);
   const complete = await read();
@@ -121,17 +145,24 @@ test("goal reads stop estimating on pause, completion, blocking, or turn end and
   assert.equal(blocked.liveSeconds, null);
   assert.equal(blocked.goal.status, "blocked");
   assert.equal(blocked.goal.seconds, 206);
+  assert.equal(blocked.progress, null);
+  const reportedBlocker = await report(blocker);
+  assert.equal(reportedBlocker.structuredContent.goal.status, "blocked");
+  assert.equal(reportedBlocker.structuredContent.goal.seconds, 206);
+  assert.equal(reportedBlocker.structuredContent.goal.objective, "Run checks");
+  assert.deepEqual((await read()).progress, blocker);
 
   const resumed = await goal.unwrapGoal(handlers.get(goal.changeGoal.name)({
     agentId: "agent", threadId: blocked.threadId, expected: blocked.goal, action: { kind: "resume" },
   }, { paseo }));
   assert.equal(resumed.goal.status, "active");
   assert.equal(resumed.liveSeconds, 207);
+  assert.equal(resumed.progress, null);
 
   update.run("blocked", 206, turnStart + 19_000);
-  const toolContext = { agent: { id: "agent" }, paseo, signal: new AbortController().signal };
   const toolRead = await tool.execute({ action: { kind: "read" } }, toolContext);
   assert.equal(toolRead.structuredContent.goal.status, "blocked");
+  assert.equal(toolRead.structuredContent.progress, null);
   const toolResume = await tool.execute({ action: { kind: "resume" } }, toolContext);
   assert.equal(toolResume.structuredContent.goal.id, blocked.goal.id);
   assert.equal(toolResume.structuredContent.goal.status, "active");
@@ -140,6 +171,12 @@ test("goal reads stop estimating on pause, completion, blocking, or turn end and
   const idle = await read();
   assert.equal(idle.liveSeconds, null);
   assert.equal(idle.goal.seconds, 206);
+
+  assert.deepEqual((await report(task)).structuredContent.progress, task);
+  database.exec("UPDATE thread_goals SET goal_id = 'replacement'");
+  assert.equal((await read()).progress, null);
+  assert.equal((await report(task)).isError, true);
+  database.exec("UPDATE thread_goals SET goal_id = 'goal'");
 
   const commands = [];
   const handle = paseo.agents.ref();

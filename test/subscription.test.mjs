@@ -9,6 +9,9 @@ const clientEntry = require.resolve("@getpaseo/client");
 const { OwnedSubscriptions } = createRequire(clientEntry)("./connection/owned.js");
 const primary = { id: "primary", provider: "codex", workspaceId: "workspace" };
 const secondary = { ...primary, id: "secondary" };
+const GoalUnsupportedNotice = () => null;
+const GoalPopover = () => null;
+const goal = loadTypeScript(new URL("../shared/goal.ts", import.meta.url));
 
 function startPlugin(context, responses) {
   const timers = new Map();
@@ -21,8 +24,10 @@ function startPlugin(context, responses) {
   const { default: contribute } = loadTypeScript(new URL("../index.client.tsx", import.meta.url), {
     modules: {
       "@getpaseo/plugin/client": {},
-      "./client/goal": { createGoalIcon: () => () => null },
+      "./client/goal": { createGoalIcon: () => () => null, GoalUnsupportedNotice, GoalPopover },
+      "./client/messages": { messages: { message: (key, options) => ({ key, ...options }) } },
       "./client/shortcuts": { ShortcutSettings: () => null },
+      "./shared/goal": goal,
     },
     globals: {
       console: { warn() {} },
@@ -38,10 +43,10 @@ function startPlugin(context, responses) {
   const stop = contribute({
     addComposerItem() { return () => {}; },
     addSettingsScreen() { return () => {}; },
-    addComposerPill({ agentId, workspaceId }) {
+    addComposerPill({ agentId, button }) {
       assert.ok(!pills.has(agentId));
       registrations++;
-      pills.set(agentId, workspaceId);
+      pills.set(agentId, button);
       return { update() {}, remove() { pills.delete(agentId); } };
     },
     paseo: {
@@ -125,4 +130,26 @@ test("reconciles pills on reconnect and clears pending retries on teardown", asy
   plugin.stop();
   assert.equal(plugin.timers.size, 0);
   assert.equal(plugin.pills.size, 0);
+});
+
+test("shows the unsupported provider after a switch and restores the Codex pill when switching back", async (context) => {
+  const plugin = startPlugin(context, [[primary]]);
+  await setImmediate();
+  assert.equal(plugin.pills.get(primary.id).label, "Goal");
+
+  plugin.send({ ...primary, provider: "opencode" }, "upsert");
+  const openCode = plugin.pills.get(primary.id);
+  assert.equal(openCode.label, "Goal");
+  assert.equal(openCode.behavior.Content({}).props.provider, "opencode");
+
+  plugin.send({ ...primary, provider: "claude" }, "upsert");
+  const notice = plugin.pills.get(primary.id);
+  assert.deepEqual(notice.label, { key: "pillUnsupportedProvider", provider: "Claude" });
+  const content = notice.behavior.Content({});
+  assert.equal(content.type, GoalUnsupportedNotice);
+  assert.equal(content.props.provider, "Claude Code");
+
+  plugin.send(primary, "upsert");
+  assert.equal(plugin.pills.get(primary.id).label, "Goal");
+  plugin.stop();
 });

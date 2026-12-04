@@ -8,7 +8,11 @@
 
 累计时间以 Codex 已记录的秒数为准。Goal 活跃且会话正在运行时，界面会估算最近一次目标更新后的本轮耗时，并在 Codex 写入新的累计值时校准。暂停停止目标的后续推进，当前一轮仍可能继续。编辑使用原生 `/goal <目标>`，会尝试激活目标。
 
-插件只读取当前会话的目标记录，通过 Paseo 原生 `/goal` 执行修改。
+## 提供方支持
+
+- **Codex** 通过当前会话的原生 `/goal` 管理目标，并显示累计时间。在 Paseo 0.19 中切回 Codex 会开启新的原生会话，之前的目标和累计时间留在原会话。
+- **OpenCode** 在 Paseo 连接到显式配置的 OpenCode 服务时，支持在面板新建、替换、暂停、继续和清除原生目标。已在 Paseo 0.19.1 和 OpenCode 2.4.4 上验证。在 OpenCode 提供方的环境变量中设置 `PASEO_OPENCODE_SERVER_URL`，需要密码时一并设置 `PASEO_OPENCODE_SERVER_PASSWORD`。面板显示原生轮次，以及服务提供的暂停原因。替换目标会新建目标并重置轮次，继续目标会沿用同一目标并重新计算本段轮次。
+- **其他提供方**显示兼容性提示。聊天 MCP 工具、当前任务和受阻说明适用于 Codex。
 
 ## 在聊天中管理目标
 
@@ -17,6 +21,8 @@
 在 **设置 → 对应主机 → Agents** 中开启 Paseo 工具注入，并允许 Codex Provider 使用 Paseo 工具。已有会话重新打开后会获得该工具。插件指示 Codex 通过 `codex_goal_manage` 执行上述聊天操作。Codex 会按当前 MCP 工具策略决定是否请求批准，并通过原生 Goal 生命周期记录完成与受阻状态。
 
 阶段完成或收到新任务时，插件会提示 Codex 检查 Goal 内容。Codex 可以删减已完成的步骤，保留最终目标、关键约束和尚未完成的工作。这种整理会沿用同一个 Goal 和累计时间。
+
+Codex 报告当前任务后，面板会优先展示它。目标受阻时，面板可显示具体原因和需要你做的事。选择「查看完整目标」即可展开目标内容。说明按当前 Goal ID 保存在 Paseo 主机上，记录说明会保留原生目标、状态和计时。
 
 ## 快捷键
 
@@ -81,6 +87,10 @@ paseo plugin ls
 1. 更新 `package.json` 和 `npm-shrinkwrap.json` 中的版本号。运行开发检查，再用 `npm pack --dry-run --ignore-scripts` 确认双语介绍和全部截图都在包内。将发布提交推送到 `main`，等待 CI 通过。
 2. 运行 `npm stage publish` 暂存包，用 `npm stage list codex-goal` 查找暂存 ID，再执行 `npm stage approve <暂存 ID>` 并完成 npm 双重验证，正式发布。
 3. 在测试 daemon 上用 `paseo plugin install npm:codex-goal@<版本号>` 安装该版本，确认插件正在运行并试用 Goal 面板。
-4. 查看 Paseo 注册表为 `fu021/codex-goal` 自动创建的更新 PR。Paseo 审核并合并后，市场才会提供新版本。
+4. 检查 Paseo 注册表是否已收录该版本，或是否已有同版本的开放 PR。如果都没有，按 [AGENTS.md](AGENTS.md) 中的流程为 `fu021/codex-goal` 提交更新 PR。Paseo 审核并合并后，市场才会提供新版本。
 
 [npm 暂存发布](https://docs.npmjs.com/staged-publishing/) · [Paseo 插件发布](https://paseo.sh/docs/plugins/publishing)
+
+## 许可证
+
+本项目采用 GPL-3.0-only 许可证，详见 [LICENSE](LICENSE)。

@@ -21,23 +21,25 @@ import {
   unwrapGoal,
   type Goal,
   type GoalAction,
+  type GoalProgress,
+  type GoalProvider,
   type GoalSnapshot,
 } from "../shared/goal";
 import { type GoalShortcuts, shortcutSettings } from "../shared/shortcuts";
 import { messages } from "./messages";
 import { GoalKeyboardScope, shortcutLabel } from "./shortcuts";
 
-function goalKey(hostId: string, agentId: string) {
-  return ["codex-goal", hostId, agentId];
+function goalKey(hostId: string, agentId: string, provider: GoalProvider) {
+  return ["codex-goal", hostId, agentId, provider];
 }
 
-function useGoal(hostId: string, agentId: string) {
+function useGoal(hostId: string, agentId: string, provider: GoalProvider) {
   const read = useRpc(readGoal);
   const host = useHosts().find(({ serverId }) => serverId === hostId);
   const reachable = !host || host.status === "online";
   const state = useQuery({
-    queryKey: goalKey(hostId, agentId),
-    queryFn: () => unwrapGoal(read({ agentId })),
+    queryKey: goalKey(hostId, agentId, provider),
+    queryFn: () => unwrapGoal(read({ agentId, provider })),
     enabled: reachable,
     staleTime: 1000,
     retry: 1,
@@ -72,7 +74,7 @@ function useGoalTime(snapshot: GoalSnapshot | undefined, receivedAt: number, sta
   return {
     estimated: liveSeconds !== null,
     seconds: liveSeconds === null
-      ? snapshot?.goal?.seconds
+      ? snapshot?.goal?.seconds ?? undefined
       : liveSeconds + Math.floor(Math.max(0, now - receivedAt) / 1000),
   };
 }
@@ -105,6 +107,16 @@ function GoalPillIcon({ status, chineseLabel = false }: { status: keyof typeof g
 
 const panelStatusIconSize = 22;
 
+export function GoalUnsupportedNotice({ theme, provider }: PluginButtonContentProps & { provider: string }) {
+  const { t } = useTranslation(messages);
+  return (
+    <View style={{ gap: 4 }}>
+      <Text style={{ color: theme.colors.foreground }}>{t("unsupportedProvider", { provider })}</Text>
+      <Text style={{ color: theme.colors.foregroundMuted }}>{t("unsupportedProviderHelp")}</Text>
+    </View>
+  );
+}
+
 function GoalWarningIcon() {
   return (
     <View style={{ flexShrink: 0 }}>
@@ -116,6 +128,7 @@ function GoalWarningIcon() {
 export function createGoalIcon(
   updateButton: (label: string, title: string) => void,
   useSubscriptionStatus: () => GoalSubscriptionStatus,
+  provider: GoalProvider,
 ) {
   return function GoalIcon(props: PluginButtonIconProps) {
     const status = useSubscriptionStatus();
@@ -128,25 +141,29 @@ export function createGoalIcon(
     if (unavailable) {
       return <GoalPillIcon status="unavailable" />;
     }
-    return props.context === "agent" ? <GoalIndicator {...props} updateButton={updateButton} /> : null;
+    return props.context === "agent" ? <GoalIndicator {...props} provider={provider} updateButton={updateButton} /> : null;
   };
 }
 
 function GoalIndicator({
-  host, agentId, layout, updateButton,
+  host, agentId, layout, provider, updateButton,
 }: Extract<PluginButtonIconProps, { context: "agent" }> & {
+  provider: GoalProvider;
   updateButton: (label: string, title: string) => void;
 }) {
-  const { state: { data, dataUpdatedAt }, readFailed } = useGoal(host.id, agentId);
+  const { state: { data, dataUpdatedAt, error }, readFailed } = useGoal(host.id, agentId, provider);
   const { t, locale } = useTranslation(messages);
   const goal = data?.goal;
   const status = readFailed ? t("readFailed") : goal ? t(`status.${goal.status}`) : null;
   const { seconds } = useGoalTime(data, dataUpdatedAt, readFailed);
   const elapsed = seconds === undefined ? null : formatDuration(seconds);
-  const showReadFailure = readFailed && elapsed === null;
-  const label = elapsed ?? (showReadFailure ? t("pillReadFailed") : "Goal");
+  const rounds = goal?.rounds === undefined ? null : t("rounds", { count: goal.rounds });
+  const unavailable = error instanceof GoalError && ["openCodeConnection", "unsupported"].includes(error.code);
+  const showReadFailure = readFailed && !unavailable && elapsed === null && rounds === null;
+  const label = unavailable ? t("pillUnsupportedProvider", { provider: "OpenCode" }) :
+    elapsed ?? rounds ?? (showReadFailure ? t("pillReadFailed") : "Goal");
   const title = layout.compact ? "Goal" :
-    ["Codex Goal", status, elapsed && t("elapsed", { time: elapsed })].filter(Boolean).join(" · ");
+    ["Codex Goal", status, elapsed ? t("elapsed", { time: elapsed }) : rounds].filter(Boolean).join(" · ");
   useEffect(() => updateButton(label, title), [label, title, updateButton]);
   return (
     <GoalPillIcon
@@ -158,7 +175,7 @@ function GoalIndicator({
 
 type SubscriptionRetry = { retrying: boolean; onRetry: () => void };
 
-export function GoalPopover(props: PluginButtonContentProps & { sync?: SubscriptionRetry }) {
+export function GoalPopover(props: PluginButtonContentProps & { provider: GoalProvider; sync?: SubscriptionRetry }) {
   const { width, height } = useWindowDimensions();
   const settings = useSettings(shortcutSettings);
   if (props.context !== "agent") return null;
@@ -166,6 +183,7 @@ export function GoalPopover(props: PluginButtonContentProps & { sync?: Subscript
   const bindings = Platform.OS === "web" && settings.status === "ready" ? settings.values : undefined;
   const contentWidth = props.layout.compact ? undefined : Math.min(394, Math.max(0, width - 56));
   const maxObjectiveHeight = props.layout.compact ? undefined : Math.min(300, Math.max(112, height - 168));
+  const maxOverviewHeight = maxObjectiveHeight ?? Math.min(360, Math.floor(height / 2));
   return (
     <View style={{ width: contentWidth, marginTop: props.layout.compact ? -16 : undefined }}>
       {props.sync && (
@@ -174,7 +192,13 @@ export function GoalPopover(props: PluginButtonContentProps & { sync?: Subscript
         </GoalKeyboardScope>
       )}
       <View style={props.sync ? { display: "none" } : undefined}>
-        <GoalControls key={props.agentId} {...props} bindings={props.sync ? undefined : bindings} maxObjectiveHeight={maxObjectiveHeight} />
+        <GoalControls
+          key={`${props.agentId}:${props.provider}`}
+          {...props}
+          bindings={props.sync ? undefined : bindings}
+          maxObjectiveHeight={maxObjectiveHeight}
+          maxOverviewHeight={maxOverviewHeight}
+        />
       </View>
     </View>
   );
@@ -228,18 +252,23 @@ function GoalReadError({ theme, message }: Pick<PluginHostProps, "theme"> & { me
 }
 
 function GoalControls({
-  theme, host, agentId, layout, maxObjectiveHeight, bindings,
-}: Extract<PluginButtonContentProps, { context: "agent" }> & { maxObjectiveHeight?: number; bindings?: GoalShortcuts }) {
-  const { state, readFailed } = useGoal(host.id, agentId);
+  theme, host, agentId, layout, provider, maxObjectiveHeight, maxOverviewHeight, bindings,
+}: Extract<PluginButtonContentProps, { context: "agent" }> & {
+  provider: GoalProvider;
+  maxObjectiveHeight?: number;
+  maxOverviewHeight: number;
+  bindings?: GoalShortcuts;
+}) {
+  const { state, readFailed } = useGoal(host.id, agentId, provider);
   const { t } = useTranslation(messages);
   const cache = useQueryClient();
   const change = useRpc(changeGoal);
-  const key = goalKey(host.id, agentId);
+  const key = goalKey(host.id, agentId, provider);
   const [draft, setDraft] = useState<{ objective: string; base: GoalSnapshot } | null>(null);
   const [confirmClear, setConfirmClear] = useState<GoalSnapshot | null>(null);
   const mutation = useMutation({
     mutationFn: ({ action, base }: { action: GoalAction; base: GoalSnapshot }) => unwrapGoal(change({
-      agentId, action, threadId: base.threadId, expected: base.goal,
+      agentId, provider, action, threadId: base.threadId, expected: base.goal,
     })),
     onSuccess: async (snapshot) => {
       await cache.cancelQueries({ queryKey: key });
@@ -301,8 +330,8 @@ function GoalControls({
   const pauseResume = !busy && viewing && (goal?.status === "active" || canResume)
     ? () => submit({ kind: goal?.status === "active" ? "pause" : "resume" }) : undefined;
   const desktop = maxObjectiveHeight !== undefined;
-  const currentText = editing ? objective : goal?.objective ?? "";
-  const sizingText = currentText === "" || currentText.endsWith("\n") ? `${currentText}\u200B` : currentText;
+  const progress = readFailed ? null : snapshot.progress;
+  const sizingText = objective === "" || objective.endsWith("\n") ? `${objective}\u200B` : objective;
 
   return (
     <GoalKeyboardScope bindings={bindings} actions={{ save, edit, clear, pauseResume, retry }}>
@@ -321,33 +350,27 @@ function GoalControls({
             )}
           </View>
         </View>
-        {goal?.status === "blocked" && (
-          <Text style={{ color: colors.foregroundMuted }}>{t("blockedDetail")}</Text>
-        )}
       </View>
 
-      <View>
-        {desktop && (
-          <ScrollView
-            accessibilityLabel={editing ? undefined : t("currentGoal")}
-            aria-hidden={editing}
-            accessibilityElementsHidden={editing}
-            importantForAccessibility={editing ? "no-hide-descendants" : "auto"}
-            pointerEvents={editing ? "none" : "auto"}
-            style={{ minHeight: 86, maxHeight: maxObjectiveHeight, opacity: editing ? 0 : 1 }}
-          >
-            <Text selectable={!editing} style={[styles.objectiveText, { color: colors.foreground }]}>
-              {sizingText}
-            </Text>
-          </ScrollView>
-        )}
-        {editing && (
+      {editing ? (
+        <View>
+          {desktop && (
+            <ScrollView
+              aria-hidden
+              accessibilityElementsHidden
+              importantForAccessibility="no-hide-descendants"
+              pointerEvents="none"
+              style={{ minHeight: 86, maxHeight: maxObjectiveHeight, opacity: 0 }}
+            >
+              <Text style={[styles.bodyText, { padding: 11 }]}>{sizingText}</Text>
+            </ScrollView>
+          )}
           <TextInput
             accessibilityLabel={t("objective")}
             autoFocus={Platform.OS === "web" && (!layout.compact || Boolean(draft))}
             editable={!busy}
             multiline
-            placeholder={t("placeholder")}
+              placeholder={t(provider === "opencode" ? "openCodePlaceholder" : "placeholder")}
             placeholderTextColor={colors.foregroundMuted}
             value={objective}
             onChangeText={(text) => setDraft({ objective: text, base: draft?.base ?? snapshot })}
@@ -365,11 +388,16 @@ function GoalControls({
               desktop && styles.desktopEditor,
             ]}
           />
-        )}
-        {!desktop && !editing && (
-          <Text selectable style={{ color: colors.foreground, lineHeight: 21 }}>{goal?.objective}</Text>
-        )}
-      </View>
+        </View>
+      ) : goal && (
+        <GoalOverview
+          key={goal.id}
+          {...actionProps}
+          goal={goal}
+          progress={progress}
+          maxHeight={maxOverviewHeight}
+        />
+      )}
 
       {readError && <GoalReadError theme={theme} message={readError} />}
       {actionError && (
@@ -395,7 +423,8 @@ function GoalControls({
             <Action
               {...actionProps}
               icon={goal ? "Check" : "Play"}
-              label={t(goal?.status === "active" ? "action.save" : goal ? "action.saveAndResume" : "action.start")}
+              label={t(!goal ? "action.start" : provider === "opencode" ? "action.replace" :
+                goal.status === "active" ? "action.save" : "action.saveAndResume")}
               shortcut={bindings?.save}
               onPress={save}
             />
@@ -412,7 +441,8 @@ function GoalControls({
               <Action {...actionProps} icon="Play" label={t("action.resume")} shortcut={bindings?.pauseResume} onPress={pauseResume} />
             )}
             {goal && (
-              <Action {...actionProps} icon="Pencil" label={t("action.edit")} shortcut={bindings?.edit} onPress={edit} />
+              <Action {...actionProps} icon="Pencil" label={t(provider === "opencode" ? "action.replace" : "action.edit")}
+                shortcut={bindings?.edit} onPress={edit} />
             )}
             <Action {...actionProps} icon="Trash2" label={t("action.clear")} shortcut={bindings?.clear} destructive onPress={clear} />
           </>
@@ -423,6 +453,87 @@ function GoalControls({
         <Text accessibilityLiveRegion="polite" style={{ color: colors.foregroundMuted }}>{t("updating")}</Text>
       )}
     </GoalKeyboardScope>
+  );
+}
+
+function GoalOverview({ theme, compact, goal, progress, maxHeight }: Pick<PluginHostProps, "theme"> & {
+  compact: boolean;
+  goal: Goal;
+  progress?: GoalProgress | null;
+  maxHeight: number;
+}) {
+  const { t } = useTranslation(messages);
+  const { colors } = theme;
+  const [expanded, setExpanded] = useState(false);
+  const [focused, setFocused] = useState(false);
+  const [hovered, setHovered] = useState(false);
+  const objective = <Text selectable style={[styles.bodyText, { color: colors.foreground }]}>{goal.objective}</Text>;
+  const body = (
+    <View style={styles.overviewBody}>
+      {progress?.kind === "task" && (
+        <GoalNote theme={theme} label={t("currentTask")} text={progress.task} />
+      )}
+      {progress?.kind === "blocked" && (
+        <>
+          <GoalNote theme={theme} label={t("blocker")} text={progress.reason} />
+          {progress.userAction && <GoalNote theme={theme} label={t("userAction")} text={progress.userAction} />}
+        </>
+      )}
+      {!progress && goal.status === "blocked" && (
+        <Text style={[styles.bodyText, { color: colors.foregroundMuted }]}>{t("blockedDetail")}</Text>
+      )}
+      {goal.status === "paused" && goal.reason && <GoalNote theme={theme} label={t("pauseReason")} text={goal.reason} />}
+      {!progress && objective}
+    </View>
+  );
+
+  return (
+    <ScrollView style={[styles.overview, { maxHeight, backgroundColor: colors.surface1, borderColor: colors.border }]}>
+      {body}
+      {progress && (
+        <>
+          <Pressable
+            accessibilityRole="button"
+            aria-expanded={expanded}
+            onFocus={() => setFocused(true)}
+            onBlur={() => setFocused(false)}
+            onHoverIn={() => setHovered(true)}
+            onHoverOut={() => setHovered(false)}
+            onPress={() => setExpanded((value) => !value)}
+            style={({ pressed }) => [
+              styles.objectiveToggle,
+              {
+                minHeight: compact ? 44 : 36,
+                borderColor: focused ? colors.accent : colors.border,
+                backgroundColor: pressed || hovered || focused ? colors.surface2 : colors.surface1,
+              },
+            ]}
+          >
+            <Text style={[styles.statusLabel, { color: colors.foreground, fontWeight: "600" }]}>
+              {t(expanded ? "hideObjective" : "showObjective")}
+            </Text>
+            <View aria-hidden style={{ flexShrink: 0 }}>
+              <Icon name={expanded ? "ChevronUp" : "ChevronDown"} color={colors.foregroundMuted} size={16} />
+            </View>
+          </Pressable>
+          {expanded && (
+            <View style={styles.overviewBody}>
+              {objective}
+            </View>
+          )}
+        </>
+      )}
+    </ScrollView>
+  );
+}
+
+function GoalNote({ theme, label, text }: Pick<PluginHostProps, "theme"> & { label: string; text: string }) {
+  const { colors } = theme;
+  return (
+    <View style={{ gap: 4 }}>
+      <Text style={[styles.noteLabel, { color: colors.foregroundMuted }]}>{label}</Text>
+      <Text selectable style={[styles.bodyText, { color: colors.foreground }]}>{text}</Text>
+    </View>
   );
 }
 
@@ -448,10 +559,32 @@ const styles = StyleSheet.create({
     flexShrink: 1,
     includeFontPadding: false,
   },
-  objectiveText: {
-    padding: 11,
+  bodyText: {
     fontSize: 14,
     lineHeight: 21,
+  },
+  overview: {
+    borderWidth: 1,
+    borderRadius: 12,
+    overflow: "hidden",
+  },
+  overviewBody: {
+    padding: 12,
+    gap: 12,
+  },
+  noteLabel: {
+    fontSize: 12,
+    fontWeight: "600",
+    includeFontPadding: false,
+  },
+  objectiveToggle: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    borderTopWidth: 1,
+    paddingHorizontal: 12,
+    paddingVertical: 8,
+    gap: 8,
   },
   desktopEditor: {
     ...StyleSheet.absoluteFillObject,
@@ -464,10 +597,11 @@ function GoalTime({
 }: Pick<PluginHostProps, "theme"> & { snapshot: GoalSnapshot; receivedAt: number; stale: boolean }) {
   const { seconds } = useGoalTime(snapshot, receivedAt, stale);
   const { t } = useTranslation(messages);
-  if (seconds === undefined) return null;
+  const rounds = snapshot.goal?.rounds;
+  if (seconds === undefined && rounds === undefined) return null;
   return (
     <Text style={[styles.statusLabel, { color: theme.colors.foregroundMuted, fontVariant: ["tabular-nums"] }]}>
-      {t("elapsed", { time: formatDuration(seconds) })}
+      {seconds === undefined ? t("rounds", { count: rounds ?? 0 }) : t("elapsed", { time: formatDuration(seconds) })}
     </Text>
   );
 }

@@ -8,7 +8,11 @@ The interface follows Paseo's language setting, with Simplified Chinese availabl
 
 Elapsed time is based on the seconds recorded by Codex. While a goal is active and the session is running, the interface estimates the time since the last recorded update and reconciles it when Codex writes a new total. Pausing stops further goal progress, though the current turn may continue. Editing uses the native `/goal <objective>` command and attempts to activate the goal.
 
-The plugin reads only the current session's goal and applies changes through Paseo's native `/goal` command.
+## Provider support
+
+- **Codex** uses the session's native `/goal` command and reads its elapsed time. In Paseo 0.19, switching back to Codex starts a new native session. The earlier goal and its elapsed time stay with the original Codex session.
+- **OpenCode** supports creating, replacing, pausing, resuming, and clearing native goals in the panel when Paseo connects to an explicitly configured OpenCode server. Tested with Paseo 0.19.1 and OpenCode 2.4.4. Set `PASEO_OPENCODE_SERVER_URL` and, if needed, `PASEO_OPENCODE_SERVER_PASSWORD` in the OpenCode provider environment. The panel shows native rounds and the reason for a pause when OpenCode provides one. Replacing a goal starts a new goal with a fresh round count. Resuming starts a fresh round budget for the same goal.
+- **Other providers** show a compatibility notice. The MCP chat tool and current-task and blocker notes are Codex features.
 
 ## Manage goals in chat
 
@@ -17,6 +21,8 @@ Ask Codex to “Start a new Goal to run the regression tests” to clear the old
 Enable Paseo tool injection under **Settings → your host → Agents** and allow Paseo tools for the Codex provider. Existing sessions pick up the tool when they reopen. The plugin instructs Codex to use `codex_goal_manage` for these chat actions. Codex may ask for approval according to its MCP tool policy. Codex records completion and blockers through its built-in Goal lifecycle.
 
 The plugin prompts Codex to review the goal after a milestone or when new work arrives. Codex can rewrite it to keep the outcome, requirements, and remaining work visible while trimming completed steps. This keeps the same goal and its elapsed time.
+
+The panel shows the current task when Codex reports one. If the goal is blocked, it can show the reason and what you can do. Choose **Show full goal** to read the objective. Notes are saved on the Paseo host with the active goal ID. Reporting a note leaves the native goal, status, and timer intact.
 
 ## Keyboard shortcuts
 
@@ -81,6 +87,10 @@ Staged publishing requires Node.js 22.14 or later, npm 11.15 or later, and an np
 1. Update the version in `package.json` and `npm-shrinkwrap.json`. Run the development checks and use `npm pack --dry-run --ignore-scripts` to verify that both listings and all screenshots are included. Push the release commit to `main` and wait for CI to pass.
 2. Stage the package with `npm stage publish`. Use `npm stage list codex-goal` to find the stage ID, then run `npm stage approve <stage-id>` and complete npm two-factor authentication to publish it.
 3. On a test daemon, install the exact release with `paseo plugin install npm:codex-goal@<version>`, check that it is running, and exercise the Goal panel.
-4. Check the automatic update PR for `fu021/codex-goal` in the Paseo registry. The marketplace serves the new version after Paseo approves and merges that update.
+4. Check whether the Paseo registry already lists the published version or has an open PR for it. If neither exists, use the marketplace bump process in [AGENTS.md](AGENTS.md) to submit a PR for `fu021/codex-goal`. The marketplace serves the new version after Paseo approves and merges the PR.
 
 [npm staged publishing](https://docs.npmjs.com/staged-publishing/) · [Paseo plugin publishing](https://paseo.sh/docs/plugins/publishing)
+
+## License
+
+GPL-3.0-only. See [LICENSE](LICENSE).

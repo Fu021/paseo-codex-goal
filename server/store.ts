@@ -6,7 +6,10 @@ import { parse } from "@iarna/toml";
 import { z } from "zod";
 import { goalSchema } from "../shared/goal";
 
-const storedGoalSchema = goalSchema.extend({ updatedAtMs: z.number().int().nonnegative() });
+const storedGoalSchema = goalSchema.extend({
+  seconds: z.number().int().nonnegative(),
+  updatedAtMs: z.number().int().nonnegative(),
+});
 
 function isMissing(error: unknown) {
   return (error as NodeJS.ErrnoException).code === "ENOENT";

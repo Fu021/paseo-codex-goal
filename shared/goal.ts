@@ -8,17 +8,37 @@ const goalIdentity = z.object({
 });
 
 export const goalSchema = goalIdentity.extend({
-  seconds: z.number().int().nonnegative(),
+  seconds: z.number().int().nonnegative().nullable(),
+  rounds: z.number().int().nonnegative().optional(),
+  reason: z.string().optional(),
 });
+
+export const goalProvider = z.enum(["codex", "opencode"]);
+
+const progressText = z.string().trim().min(1).max(240);
+export const goalProgress = z.discriminatedUnion("kind", [
+  z.object({
+    kind: z.literal("task"),
+    task: progressText.describe("The current task in one concise sentence."),
+  }),
+  z.object({
+    kind: z.literal("blocked"),
+    reason: progressText.describe("The concrete condition preventing further work."),
+    userAction: progressText.optional().describe("What the user needs to do, when they can resolve the blocker."),
+  }),
+]);
 
 export const snapshotSchema = z.object({
   threadId: z.string().nullable(),
   goal: goalSchema.nullable(),
   liveSeconds: z.number().int().nonnegative().nullable(),
+  progress: goalProgress.nullable().optional(),
 });
 
 const goalError = z.enum([
   "unavailable", "read", "busy", "unsupported", "goalChanged", "noGoal", "sessionChanged", "unconfirmed",
+  "progressStatus", "progressWrite",
+  "openCodeConnection", "openCodeObjective",
 ]);
 const goalResult = z.union([snapshotSchema, z.object({ error: goalError })]);
 
@@ -43,7 +63,7 @@ export function estimateGoalSeconds(seconds: number, updatedAtMs: number, turnSt
 
 export const readGoal = defineRpc({
   name: "goal.read",
-  input: z.object({ agentId: z.string().min(1) }),
+  input: z.object({ agentId: z.string().min(1), provider: goalProvider.optional() }),
   output: goalResult,
 });
 
@@ -57,6 +77,7 @@ export const changeGoal = defineRpc({
   name: "goal.change",
   input: z.object({
     agentId: z.string().min(1),
+    provider: goalProvider.optional(),
     threadId: z.string().nullable(),
     expected: goalIdentity.nullable(),
     action: z.discriminatedUnion("kind", [
@@ -71,8 +92,10 @@ export const changeGoal = defineRpc({
 });
 
 export type Goal = z.infer<typeof goalSchema>;
+export type GoalProvider = z.infer<typeof goalProvider>;
 export type GoalSnapshot = z.infer<typeof snapshotSchema>;
 export type GoalAction = z.input<typeof changeGoal.input>["action"];
+export type GoalProgress = z.infer<typeof goalProgress>;
 
 export function matchesExpectedGoal(
   snapshot: GoalSnapshot,
