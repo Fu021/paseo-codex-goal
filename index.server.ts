@@ -2,7 +2,7 @@ import { defineAgentTool, type PluginHandlerContext, type PluginServerContext } 
 import { setTimeout as delay } from "node:timers/promises";
 import { z } from "zod";
 import {
-  changeGoal, estimateGoalSeconds, GoalError, goalObjective, goalProgress, isGoalProviderEnabled, matchesExpectedGoal, readGoal,
+  changeGoal, estimateGoalSeconds, GoalError, goalObjective, goalProgress, matchesExpectedGoal, readGoal,
   type GoalAction, type GoalProgress, type GoalProvider, type GoalSnapshot,
 } from "./shared/goal";
 import { shortcutSettings } from "./shared/shortcuts";
@@ -299,13 +299,12 @@ export default function contribute(server: PluginServerContext) {
 
   server.registerSettings(shortcutSettings);
   server.handle(readGoal, ({ agentId, provider = "codex" }, { paseo }) =>
-    isGoalProviderEnabled(provider) ? goalResult(() => inspectGoal(paseo, agentId, provider, lifetime.signal)) :
-      { error: "unsupported" as const },
+    goalResult(() => inspectGoal(paseo, agentId, provider, lifetime.signal)),
   );
   server.handle(changeGoal, ({ agentId, provider = "codex", threadId, expected, action }, { paseo }) =>
-    isGoalProviderEnabled(provider) ? goalResult(() => applyGoalEdit(
+    goalResult(() => applyGoalEdit(
       paseo, agentId, action, lifetime.signal, { threadId, expected }, provider,
-    )) : { error: "unsupported" as const },
+    )),
   );
   const removeHook = server.addHook("agent.open.before", async ({ request }) => {
     if (request.provider !== "codex" || request.background || request.purpose === "history") return;

@@ -17,7 +17,7 @@ const { default: contribute } = loadTypeScript(new URL("../index.server.ts", imp
   },
 });
 
-test("OpenCode goal operations are unavailable through the plugin while compatibility is disabled", async (context) => {
+test("OpenCode goal commands use the connected native session and guard stale changes", async (context) => {
   let current = null;
   let nextId = 0;
   const commands = [];
@@ -67,9 +67,25 @@ test("OpenCode goal operations are unavailable through the plugin while compatib
     agentId: "agent", provider: "opencode", threadId: snapshot.threadId, expected: snapshot.goal, action,
   }, { paseo });
 
-  assert.deepEqual(await read(), { error: "unsupported" });
-  assert.deepEqual(await change({ threadId: "session", goal: null }, { kind: "set", objective: "First goal" }), { error: "unsupported" });
-  assert.deepEqual(commands, []);
+  const empty = await read();
+  assert.equal(empty.goal, null);
+  const created = await change(empty, { kind: "set", objective: "First goal" });
+  assert.deepEqual(created.goal, { id: "goal-1", objective: "First goal", status: "active", rounds: 0, seconds: null });
+  const paused = await change(created, { kind: "pause" });
+  assert.equal(paused.goal.id, created.goal.id);
+  assert.equal(paused.goal.reason, "Paused by the user");
+  assert.deepEqual(await change(created, { kind: "clear" }), { error: "goalChanged" });
+  const resumed = await change(paused, { kind: "resume" });
+  assert.equal(resumed.goal.rounds, 1);
+  const replaced = await change(resumed, { kind: "set", objective: "Replacement" });
+  assert.notEqual(replaced.goal.id, created.goal.id);
+  assert.equal(replaced.goal.rounds, 0);
+  const cleared = await change(replaced, { kind: "clear" });
+  assert.equal(cleared.goal, null);
+  assert.deepEqual(commands, ['"First goal"', "pause", "resume", '"Replacement"', "clear"]);
+
+  agent.provider = "codex";
+  assert.deepEqual(await read(), { error: "sessionChanged" });
 });
 
 test("OpenCode rejects unsafe connection URLs and oversized objectives", async () => {

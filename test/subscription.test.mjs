@@ -139,8 +139,8 @@ test("shows the unsupported provider after a switch and restores the Codex pill 
 
   plugin.send({ ...primary, provider: "opencode" }, "upsert");
   const openCode = plugin.pills.get(primary.id);
-  assert.deepEqual(openCode.label, { key: "pillUnsupportedProvider", provider: "OpenCode" });
-  assert.equal(openCode.behavior.Content({}).type, GoalUnsupportedNotice);
+  assert.equal(openCode.label, "Goal");
+  assert.equal(openCode.behavior.Content({}).props.provider, "opencode");
 
   plugin.send({ ...primary, provider: "claude" }, "upsert");
   const notice = plugin.pills.get(primary.id);
