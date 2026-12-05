@@ -6,7 +6,7 @@ The plugin reads the session's goal from Codex's local SQLite database and uses 
 
 The Goal button uses Codex’s native `/goal` command. When you switch providers within a Paseo chat, the earlier goal and timer stay in the original Codex session.
 
-The panel also supports creating, replacing, pausing, resuming, and clearing native OpenCode goals on an OpenCode server explicitly configured in Paseo. This was tested with Paseo 0.19.1 and OpenCode 2.4.4. Set the server URL and, if needed, the password in the OpenCode provider environment. The panel displays rounds and the native pause reason when available. Replacing an OpenCode goal starts a fresh goal and round count. Other providers show a compatibility notice.
+Other providers show a compatibility notice.
 
 ## Requirements
 
@@ -32,4 +32,4 @@ Enable Paseo tool injection on the host and allow Paseo tools for the Codex prov
 
 ## Data access
 
-The plugin reads the goal objective, status and elapsed time from the host's Codex data directory. For OpenCode, it reads the current session's goal and sends panel commands to the configured OpenCode server using its native API. Goal text may be included in prompts sent to the session's configured model provider.
+The plugin reads the goal objective, status and elapsed time from the host's Codex data directory. Goal text may be included in prompts sent to the session's configured model provider.

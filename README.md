@@ -11,7 +11,6 @@ Elapsed time is based on the seconds recorded by Codex. While a goal is active a
 ## Provider support
 
 - **Codex** uses the session's native `/goal` command and reads its elapsed time. In Paseo 0.19, switching back to Codex starts a new native session. The earlier goal and its elapsed time stay with the original Codex session.
-- **OpenCode** supports creating, replacing, pausing, resuming, and clearing native goals in the panel when Paseo connects to an explicitly configured OpenCode server. Tested with Paseo 0.19.1 and OpenCode 2.4.4. Set `PASEO_OPENCODE_SERVER_URL` and, if needed, `PASEO_OPENCODE_SERVER_PASSWORD` in the OpenCode provider environment. The panel shows native rounds and the reason for a pause when OpenCode provides one. Replacing a goal starts a new goal with a fresh round count. Resuming starts a fresh round budget for the same goal.
 - **Other providers** show a compatibility notice. The MCP chat tool and current-task and blocker notes are Codex features.
 
 ## Manage goals in chat

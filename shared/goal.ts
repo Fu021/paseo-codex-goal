@@ -15,6 +15,10 @@ export const goalSchema = goalIdentity.extend({
 
 export const goalProvider = z.enum(["codex", "opencode"]);
 
+export function isGoalProviderEnabled(provider: string | null): provider is "codex" {
+  return provider === "codex";
+}
+
 const progressText = z.string().trim().min(1).max(240);
 export const goalProgress = z.discriminatedUnion("kind", [
   z.object({

@@ -178,14 +178,14 @@ type SubscriptionRetry = { retrying: boolean; onRetry: () => void };
 export function GoalPopover(props: PluginButtonContentProps & { provider: GoalProvider; sync?: SubscriptionRetry }) {
   const { width, height } = useWindowDimensions();
   const settings = useSettings(shortcutSettings);
+  const [compactContentHeight, setCompactContentHeight] = useState(0);
   if (props.context !== "agent") return null;
 
   const bindings = Platform.OS === "web" && settings.status === "ready" ? settings.values : undefined;
-  const contentWidth = props.layout.compact ? undefined : Math.min(394, Math.max(0, width - 56));
-  const maxObjectiveHeight = props.layout.compact ? undefined : Math.min(300, Math.max(112, height - 168));
-  const maxOverviewHeight = maxObjectiveHeight ?? Math.min(360, Math.floor(height / 2));
-  return (
-    <View style={{ width: contentWidth, marginTop: props.layout.compact ? -16 : undefined }}>
+  const { compact } = props.layout;
+  const maxObjectiveHeight = compact ? undefined : Math.min(300, Math.max(112, height - 168));
+  const contents = (
+    <>
       {props.sync && (
         <GoalKeyboardScope bindings={bindings} actions={{ retry: props.sync.retrying ? undefined : props.sync.onRetry }}>
           <GoalSubscriptionNotice theme={props.theme} {...props.sync} shortcut={bindings?.retry} />
@@ -197,9 +197,27 @@ export function GoalPopover(props: PluginButtonContentProps & { provider: GoalPr
           {...props}
           bindings={props.sync ? undefined : bindings}
           maxObjectiveHeight={maxObjectiveHeight}
-          maxOverviewHeight={maxOverviewHeight}
         />
       </View>
+    </>
+  );
+  if (compact) {
+    const availableHeight = Math.floor(height * 0.64);
+    const panelHeight = compactContentHeight > 0 ? Math.min(compactContentHeight, availableHeight) : availableHeight;
+    return (
+      <ScrollView
+        keyboardShouldPersistTaps="handled"
+        onContentSizeChange={(_, contentHeight) => setCompactContentHeight(Math.ceil(contentHeight))}
+        style={{ flexGrow: 0, flexShrink: 0, height: panelHeight }}
+        contentContainerStyle={{ paddingBottom: 8 }}
+      >
+        {contents}
+      </ScrollView>
+    );
+  }
+  return (
+    <View style={{ width: Math.min(394, Math.max(0, width - 56)) }}>
+      {contents}
     </View>
   );
 }
@@ -252,11 +270,10 @@ function GoalReadError({ theme, message }: Pick<PluginHostProps, "theme"> & { me
 }
 
 function GoalControls({
-  theme, host, agentId, layout, provider, maxObjectiveHeight, maxOverviewHeight, bindings,
+  theme, host, agentId, layout, provider, maxObjectiveHeight, bindings,
 }: Extract<PluginButtonContentProps, { context: "agent" }> & {
   provider: GoalProvider;
   maxObjectiveHeight?: number;
-  maxOverviewHeight: number;
   bindings?: GoalShortcuts;
 }) {
   const { state, readFailed } = useGoal(host.id, agentId, provider);
@@ -329,7 +346,6 @@ function GoalControls({
   const clear = !busy && viewing && goal ? () => setConfirmClear(snapshot) : undefined;
   const pauseResume = !busy && viewing && (goal?.status === "active" || canResume)
     ? () => submit({ kind: goal?.status === "active" ? "pause" : "resume" }) : undefined;
-  const desktop = maxObjectiveHeight !== undefined;
   const progress = readFailed ? null : snapshot.progress;
   const sizingText = objective === "" || objective.endsWith("\n") ? `${objective}\u200B` : objective;
 
@@ -354,17 +370,15 @@ function GoalControls({
 
       {editing ? (
         <View>
-          {desktop && (
-            <ScrollView
-              aria-hidden
-              accessibilityElementsHidden
-              importantForAccessibility="no-hide-descendants"
-              pointerEvents="none"
-              style={{ minHeight: 86, maxHeight: maxObjectiveHeight, opacity: 0 }}
-            >
-              <Text style={[styles.bodyText, { padding: 11 }]}>{sizingText}</Text>
-            </ScrollView>
-          )}
+          <View
+            aria-hidden
+            accessibilityElementsHidden
+            importantForAccessibility="no-hide-descendants"
+            pointerEvents="none"
+            style={{ minHeight: 86, maxHeight: maxObjectiveHeight ?? 180, overflow: "hidden", opacity: 0 }}
+          >
+            <Text style={[styles.bodyText, { padding: 11 }]}>{sizingText}</Text>
+          </View>
           <TextInput
             accessibilityLabel={t("objective")}
             autoFocus={Platform.OS === "web" && (!layout.compact || Boolean(draft))}
@@ -385,7 +399,7 @@ function GoalControls({
                 lineHeight: 21,
                 textAlignVertical: "top",
               },
-              desktop && styles.desktopEditor,
+              styles.editor,
             ]}
           />
         </View>
@@ -395,7 +409,7 @@ function GoalControls({
           {...actionProps}
           goal={goal}
           progress={progress}
-          maxHeight={maxOverviewHeight}
+          maxHeight={maxObjectiveHeight}
         />
       )}
 
@@ -460,7 +474,7 @@ function GoalOverview({ theme, compact, goal, progress, maxHeight }: Pick<Plugin
   compact: boolean;
   goal: Goal;
   progress?: GoalProgress | null;
-  maxHeight: number;
+  maxHeight?: number;
 }) {
   const { t } = useTranslation(messages);
   const { colors } = theme;
@@ -487,8 +501,8 @@ function GoalOverview({ theme, compact, goal, progress, maxHeight }: Pick<Plugin
     </View>
   );
 
-  return (
-    <ScrollView style={[styles.overview, { maxHeight, backgroundColor: colors.surface1, borderColor: colors.border }]}>
+  const content = (
+    <>
       {body}
       {progress && (
         <>
@@ -523,7 +537,11 @@ function GoalOverview({ theme, compact, goal, progress, maxHeight }: Pick<Plugin
           )}
         </>
       )}
-    </ScrollView>
+    </>
+  );
+  const style = [styles.overview, { backgroundColor: colors.surface1, borderColor: colors.border }];
+  return compact ? <View style={style}>{content}</View> : (
+    <ScrollView style={[style, { maxHeight }]}>{content}</ScrollView>
   );
 }
 
@@ -586,7 +604,7 @@ const styles = StyleSheet.create({
     paddingVertical: 8,
     gap: 8,
   },
-  desktopEditor: {
+  editor: {
     ...StyleSheet.absoluteFillObject,
     fontSize: 14,
   },
