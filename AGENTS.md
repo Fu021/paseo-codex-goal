@@ -21,6 +21,6 @@
 ## 发布
 
 1. 同步更新 `package.json` 和 `npm-shrinkwrap.json` 的版本号。运行检查，再用 `npm pack --dry-run --ignore-scripts` 确认打包包含双语介绍、清单和展示图。将发布提交推送到 `main`，确认 CI 通过。
-2. 正式版本只通过 npm 发布。运行 `npm stage publish`，然后运行 `npm stage approve <stage-id>`，由发布者完成双重验证。确认公开版本后，在测试 daemon 上安装 `npm:codex-goal@<version>` 并验证基本功能。
+2. 在 `main` 运行 `gh workflow run npm-stage.yml --ref main -f version=<版本>`，由 GitHub Actions 通过 OIDC 暂存。首次使用时在 npm 为 `Fu021/paseo-codex-goal` 的 `npm-stage.yml` 配置仅暂存的 Trusted Publisher。发布者在 npm 的 Staged Packages 页面或通过 `npm stage approve <stage-id>` 完成双重验证。确认公开版本后，在测试 daemon 上安装 `npm:codex-goal@<version>` 并验证基本功能。
 3. 确认 npm 的 `latest` 指向本次已验证的版本。若 `getpaseo/plugins` 已收录该版本，更新即完成。若已有同版本的开放 PR，跟进该 PR。否则基于上游 `main` 在现有 fork `Fu021/plugins` 建分支，只更新 `plugins/fu021/codex-goal.json` 的 `artifact.version`、`artifact.resolved` 和 `artifact.integrity`，取值以 npm 的版本、`dist.tarball` 和 `dist.integrity` 为准。审核时间由审核方填写。
 4. 在 fork 分支提交条目改动后，运行 `node scripts/validate.ts --online --changed --base <上游 main ref>`，再向 `getpaseo/plugins:main` 提交 bump PR。PR 简述版本变化和验证结果，由官方审核并合并。合并后确认市场条目已指向获批版本。

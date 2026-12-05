@@ -82,10 +82,10 @@ paseo plugin ls
 
 新版本通过 [npm 上的 codex-goal](https://www.npmjs.com/package/codex-goal) 发布。GitHub 托管源码，并在 `main` 上运行 CI。
 
-暂存发布需要 Node.js 22.14 或更新版本、npm 11.15 或更新版本，以及有权发布此包并已启用双重验证的 npm 账户。
+[Stage npm release](.github/workflows/npm-stage.yml) 工作流通过 GitHub Actions OIDC 登录 npm。首次使用时，在 npm 包设置中将 `Fu021/paseo-codex-goal` 的 `npm-stage.yml` 添加为仅允许暂存的 Trusted Publisher。具有发布权限的维护者通过 npm 双重验证审批每个暂存版本。
 
 1. 更新 `package.json` 和 `npm-shrinkwrap.json` 中的版本号。运行开发检查，再用 `npm pack --dry-run --ignore-scripts` 确认双语介绍和全部截图都在包内。将发布提交推送到 `main`，等待 CI 通过。
-2. 运行 `npm stage publish` 暂存包，用 `npm stage list codex-goal` 查找暂存 ID，再执行 `npm stage approve <暂存 ID>` 并完成 npm 双重验证，正式发布。
+2. 运行 `gh workflow run npm-stage.yml --ref main -f version=<版本>`。打开 npm 的 **Staged Packages** 审阅该版本，并完成双重验证。也可以用 `npm stage approve <暂存 ID>` 审批。
 3. 在测试 daemon 上用 `paseo plugin install npm:codex-goal@<版本号>` 安装该版本，确认插件正在运行并试用 Goal 面板。
 4. 检查 Paseo 注册表是否已收录该版本，或是否已有同版本的开放 PR。如果都没有，按 [AGENTS.md](AGENTS.md) 中的流程为 `fu021/codex-goal` 提交更新 PR。Paseo 审核并合并后，市场才会提供新版本。
 

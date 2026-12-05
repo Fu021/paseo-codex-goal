@@ -82,10 +82,10 @@ paseo plugin ls
 
 Publish new versions through the [codex-goal npm package](https://www.npmjs.com/package/codex-goal). GitHub hosts the source and runs CI on `main`.
 
-Staged publishing requires Node.js 22.14 or later, npm 11.15 or later, and an npm account with publish access and two-factor authentication enabled.
+The [Stage npm release](.github/workflows/npm-stage.yml) workflow authenticates to npm through GitHub Actions OIDC. In the npm package settings, add `Fu021/paseo-codex-goal` and `npm-stage.yml` as a Trusted Publisher for staging only. A maintainer with npm publish access approves each staged release with two-factor authentication.
 
 1. Update the version in `package.json` and `npm-shrinkwrap.json`. Run the development checks and use `npm pack --dry-run --ignore-scripts` to verify that both listings and all screenshots are included. Push the release commit to `main` and wait for CI to pass.
-2. Stage the package with `npm stage publish`. Use `npm stage list codex-goal` to find the stage ID, then run `npm stage approve <stage-id>` and complete npm two-factor authentication to publish it.
+2. Run `gh workflow run npm-stage.yml --ref main -f version=<version>`. Review the staged package under **Staged Packages** on npm and approve it with two-factor authentication. You can also approve it with `npm stage approve <stage-id>`.
 3. On a test daemon, install the exact release with `paseo plugin install npm:codex-goal@<version>`, check that it is running, and exercise the Goal panel.
 4. Check whether the Paseo registry already lists the published version or has an open PR for it. If neither exists, use the marketplace bump process in [AGENTS.md](AGENTS.md) to submit a PR for `fu021/codex-goal`. The marketplace serves the new version after Paseo approves and merges the PR.
 
