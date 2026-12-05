@@ -11,18 +11,33 @@ Elapsed time is based on the seconds recorded by Codex. While a goal is active a
 ## Provider support
 
 - **Codex** uses the session's native `/goal` command and reads its elapsed time. In Paseo 0.19, switching back to Codex starts a new native session. The earlier goal and its elapsed time stay with the original Codex session.
+- **Claude Code** reads the native `/goal` state from the current session's transcript. Between turns, the panel can create, replace, or clear the active goal. This was tested with Paseo 0.19.1 and Claude Code 2.1.337. The panel requires a compatible `/goal` command and local transcript. Claude Code configurations using `CLAUDE_CONFIG_DIR` can set it in the daemon or provider environment.
 - **OpenCode** supports creating, replacing, pausing, resuming, and clearing native goals in the panel when Paseo connects to an explicitly configured OpenCode server. Tested with Paseo 0.19.1 and OpenCode 2.4.4. Set `PASEO_OPENCODE_SERVER_URL` and, if needed, `PASEO_OPENCODE_SERVER_PASSWORD` in the OpenCode provider environment. The panel shows native rounds and the reason for a pause when OpenCode provides one. Replacing a goal starts a new goal with a fresh round count. Resuming starts a fresh round budget for the same goal.
-- **Other providers** show a compatibility notice. The MCP chat tool and current-task and blocker notes are Codex features.
+- **Other providers** show a compatibility notice. Current-task notes are available for Codex.
+
+Use HTTPS for an OpenCode server outside the local machine because requests can carry the configured password.
 
 ## Manage goals in chat
 
-Ask Codex to “Start a new Goal to run the regression tests” to clear the old goal and start the timer from zero. Say “Change the current Goal to running the regression tests” or “Add checking the logs to the current Goal” to keep the elapsed time. Both edits activate the current goal, including a goal that was blocked. You can also ask Codex to check, pause, resume, or clear it. The tool guides Codex to track complex work and resume a blocked goal when your reply resolves the blocker. A paused goal stays paused during unrelated chat.
+The **Goal Manager** MCP tool (`goal_manager`) reads the native goal in Codex, Claude Code, and supported OpenCode sessions. Ask “What is the current Goal?” in chat.
 
-Enable Paseo tool injection under **Settings → your host → Agents** and allow Paseo tools for the Codex provider. Existing sessions pick up the tool when they reopen. The plugin instructs Codex to use `codex_goal_manage` for these chat actions. Codex may ask for approval according to its MCP tool policy. Codex records completion and blockers through its built-in Goal lifecycle.
+Ask Claude Code to create, replace, or extend a goal, or to clear an active goal. An approved change to an active goal interrupts the current turn and sends the native `/goal` command. Check the panel or ask again to confirm the result. With no active goal, the tool waits for the current turn to succeed and checks that the session and goal still match before applying the change. Canceling that turn or closing the session discards the queued request. Appending starts a new native goal with the combined objective.
+
+With Paseo's tool bridge installed on the configured OpenCode server, you can also ask OpenCode to create, replace, pause, resume, or clear a goal. Replacing the goal resets its native round count.
+
+Ask Codex to “Start a new Goal to run the regression tests” to clear the old goal and start the timer from zero. Say “Change the current Goal to running the regression tests” or “Add checking the logs to the current Goal” to keep the elapsed time. Both edits activate the current goal, including a goal that was blocked. You can also ask Codex to pause, resume, or clear it. The tool guides Codex to track complex work and resume a blocked goal when your reply resolves the blocker. A paused goal stays paused during unrelated chat.
+
+Enable Paseo tool injection under **Settings → your host → Agents** and allow Paseo tools for the provider you use. Existing sessions pick up the tool when they reopen. Calls follow the provider’s MCP approval policy. Codex records completion and blockers through its built-in Goal lifecycle.
 
 The plugin prompts Codex to review the goal after a milestone or when new work arrives. Codex can rewrite it to keep the outcome, requirements, and remaining work visible while trimming completed steps. This keeps the same goal and its elapsed time.
 
+When you change the plan in chat, Codex checks the saved goal. If the deliverable, requirements, or agreed approach changes, Codex rewrites the full goal and reports the new current task. If only the immediate step changes, Codex updates the current task.
+
 The panel shows the current task when Codex reports one. If the goal is blocked, it can show the reason and what you can do. Choose **Show full goal** to read the objective. Notes are saved on the Paseo host with the active goal ID. Reporting a note leaves the native goal, status, and timer intact.
+
+## Bring a goal across providers
+
+When you switch providers within the same Paseo conversation and the destination session has no goal, choose **Bring goal from …** in the panel. This fills the editor with the last unfinished objective recorded by the plugin. Review it and choose Start to create a new native goal. Elapsed time, rounds, and notes belong to the original session. The plugin stores the objective in that conversation’s metadata on the Paseo host.
 
 ## Keyboard shortcuts
 

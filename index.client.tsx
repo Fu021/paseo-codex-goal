@@ -14,7 +14,6 @@ import { goalProvider, type GoalProvider } from "./shared/goal";
 
 const providerNames = new Map<string, [name: string, shortName?: string]>([
   ["antigravity", ["Antigravity"]],
-  ["claude", ["Claude Code", "Claude"]],
   ["copilot", ["GitHub Copilot", "Copilot"]],
   ["hoplite", ["Hoplite"]],
   ["muse", ["Muse Code", "Muse"]],

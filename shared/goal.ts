@@ -13,7 +13,23 @@ export const goalSchema = goalIdentity.extend({
   reason: z.string().optional(),
 });
 
-export const goalProvider = z.enum(["codex", "opencode"]);
+export const goalProvider = z.enum(["codex", "opencode", "claude"]);
+
+export const goalHandoff = z.object({
+  provider: goalProvider,
+  threadId: z.string(),
+  objective: z.string(),
+});
+
+const goalProviderNames: Record<GoalProvider, string> = {
+  codex: "Codex",
+  opencode: "OpenCode",
+  claude: "Claude Code",
+};
+
+export function goalProviderName(provider: GoalProvider) {
+  return goalProviderNames[provider];
+}
 
 const progressText = z.string().trim().min(1).max(240);
 export const goalProgress = z.discriminatedUnion("kind", [
@@ -33,12 +49,13 @@ export const snapshotSchema = z.object({
   goal: goalSchema.nullable(),
   liveSeconds: z.number().int().nonnegative().nullable(),
   progress: goalProgress.nullable().optional(),
+  handoff: goalHandoff.optional(),
 });
 
 const goalError = z.enum([
   "unavailable", "read", "busy", "unsupported", "goalChanged", "noGoal", "sessionChanged", "unconfirmed",
   "progressStatus", "progressWrite",
-  "openCodeConnection", "openCodeObjective",
+  "openCodeConnection", "openCodeObjective", "claudeObjective", "claudeVersion", "claudeTurnActive",
 ]);
 const goalResult = z.union([snapshotSchema, z.object({ error: goalError })]);
 
@@ -68,6 +85,11 @@ export const readGoal = defineRpc({
 });
 
 export const reservedObjectives = /^(pause|resume|clear)$/i;
+
+export function isClaudeGoalObjective(objective: string) {
+  return objective.length <= 4000 && !/^(clear|stop|off|reset|none|cancel)$/i.test(objective);
+}
+
 export const goalObjective = z.string().trim().min(1).refine(
   (objective) => !reservedObjectives.test(objective),
   "The goal cannot be pause, resume, or clear.",
@@ -96,6 +118,7 @@ export type GoalProvider = z.infer<typeof goalProvider>;
 export type GoalSnapshot = z.infer<typeof snapshotSchema>;
 export type GoalAction = z.input<typeof changeGoal.input>["action"];
 export type GoalProgress = z.infer<typeof goalProgress>;
+export type GoalHandoff = z.infer<typeof goalHandoff>;
 
 export function matchesExpectedGoal(
   snapshot: GoalSnapshot,

@@ -15,7 +15,10 @@ const opencode = loadTypeScript(new URL("../server/opencode.ts", import.meta.url
   modules: { "../shared/goal": goal },
 });
 const { default: contribute } = loadTypeScript(new URL("../index.server.ts", import.meta.url), {
-  modules: { "./shared/goal": goal, "./shared/shortcuts": shortcuts, "./server/store": store, "./server/opencode": opencode },
+  modules: {
+    "./shared/goal": goal, "./shared/shortcuts": shortcuts, "./server/store": store,
+    "./server/opencode": opencode, "./server/claude": {},
+  },
 });
 
 test("live time counts from the newer of the turn start and the goal update", () => {
@@ -70,22 +73,26 @@ test("goal reads stop estimating on pause, completion, blocking, or turn end and
     handle: (rpc, handler) => handlers.set(rpc.name, handler),
     registerSettings: (settings) => assert.equal(settings, shortcuts.shortcutSettings),
     addHook: (name, handler) => {
-      assert.equal(name, "agent.open.before");
-      openSession = handler;
+      if (name === "agent.open.before") openSession = handler;
       return () => {};
     },
   });
   context.after(stop);
 
   const request = { provider: "codex", purpose: "interactive", background: false, tools: [], appendSystemPrompt: ["Existing instructions"] };
-  assert.equal(await openSession({ request: { ...request, provider: "claude" } }), undefined);
+  assert.equal(await openSession({ request: { ...request, provider: "pi" } }), undefined);
   assert.equal(await openSession({ request: { ...request, purpose: "history" } }), undefined);
   assert.equal(await openSession({ request: { ...request, background: true } }), undefined);
   const opened = await openSession({ request });
   assert.equal(opened.appendSystemPrompt[0], "Existing instructions");
   assert.match(opened.appendSystemPrompt[1], /missing prerequisite/);
   const [tool] = opened.tools;
-  assert.equal(tool.name, "codex_goal_manage");
+  assert.equal(tool.name, "goal_manager");
+  assert.equal(tool.title, "Goal Manager");
+  for (const instructions of [opened.appendSystemPrompt[1], tool.description]) {
+    assert.match(instructions, /use set to rewrite the full objective before continuing/);
+    assert.match(instructions, /use progress alone/);
+  }
 
   const paseo = {
     agents: {
@@ -196,10 +203,17 @@ test("goal reads stop estimating on pause, completion, blocking, or turn end and
   const rewrite = await tool.execute({ action: { kind: "set", objective: "Run regressions" } }, editContext);
   assert.equal(rewrite.structuredContent.goal.id, "goal");
   assert.equal(rewrite.structuredContent.goal.seconds, 206);
+  assert.equal(rewrite.structuredContent.progress, null);
+  assert.equal((await read()).progress, null);
+  const revisedTask = { kind: "task", task: "Run the regression suite" };
+  const revisedProgress = (await report(revisedTask)).structuredContent;
+  assert.equal(revisedProgress.goal.objective, "Run regressions");
+  assert.deepEqual(revisedProgress.progress, revisedTask);
   const append = await tool.execute({ action: { kind: "append", objective: "Review logs" } }, editContext);
   assert.equal(append.structuredContent.goal.id, "goal");
   assert.equal(append.structuredContent.goal.seconds, 206);
   assert.equal(append.structuredContent.goal.objective, "Run regressions\n\nReview logs");
+  assert.deepEqual(append.structuredContent.progress, revisedTask);
   assert.deepEqual(commands.splice(0), ["/goal Run regressions", "/goal Run regressions\n\nReview logs"]);
 
   const objective = append.structuredContent.goal.objective;

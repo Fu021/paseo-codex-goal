@@ -13,6 +13,7 @@ const { default: contribute } = loadTypeScript(new URL("../index.server.ts", imp
     "./shared/goal": goal,
     "./shared/shortcuts": shortcuts,
     "./server/opencode": opencode,
+    "./server/claude": {},
     "./server/store": {},
   },
 });
@@ -43,18 +44,23 @@ test("OpenCode goal commands use the connected native session and guard stale ch
     return new Response(null, { status: 204 });
   });
 
-  const agent = { provider: "opencode", runtimeInfo: { sessionId: "session" }, status: "running" };
+  const agent = { provider: "opencode", runtimeInfo: { sessionId: "session" }, status: "running", metadata: {} };
   const handlers = new Map();
+  let openSession;
   const stop = contribute({
     registerSettings() {},
     handle: (rpc, handler) => handlers.set(rpc.name, handler),
-    addHook: () => () => {},
+    addHook: (name, handler) => {
+      if (name === "agent.open.before") openSession = handler;
+      return () => {};
+    },
   });
   context.after(stop);
   const paseo = {
     agents: { ref: () => ({
       refresh: async () => ({ agent }),
       commands: async () => ({ commands: [{ name: "goal", kind: "command" }] }),
+      setMetadata: async (patch) => Object.assign(agent.metadata, patch),
       send: async () => { throw new Error("OpenCode goal commands must not be steered as prompts"); },
     }) },
     config: { get: async () => ({ config: { providers: { opencode: { env: {
@@ -84,8 +90,27 @@ test("OpenCode goal commands use the connected native session and guard stale ch
   assert.equal(cleared.goal, null);
   assert.deepEqual(commands, ['"First goal"', "pause", "resume", '"Replacement"', "clear"]);
 
+  const request = { provider: "opencode", purpose: "interactive", background: false, tools: [] };
+  assert.equal(await openSession({ request }, { paseo: {
+    config: { get: async () => ({ config: { providers: { opencode: { env: { PASEO_OPENCODE_SERVER_URL: "" } } } } }) },
+  } }), undefined);
+  const { tools: [tool], appendSystemPrompt: [instructions] } = await openSession({ request }, { paseo });
+  assert.equal(tool.name, "goal_manager");
+  assert.doesNotMatch(`${tool.description} ${instructions}`, /Codex|update_goal/);
+  assert.equal(tool.input.safeParse({ action: { kind: "append", objective: "Extra task" } }).success, false);
+  const invoke = (action) => tool.execute({ action }, {
+    agent: { id: "agent" }, paseo, signal: new AbortController().signal,
+  });
+  const chatGoal = (await invoke({ kind: "create", objective: "Chat goal" })).structuredContent.goal;
+  assert.equal(chatGoal.objective, "Chat goal");
+  assert.equal((await invoke({ kind: "read" })).structuredContent.goal.id, chatGoal.id);
+  assert.equal((await invoke({ kind: "pause" })).structuredContent.goal.status, "paused");
+  assert.equal((await invoke({ kind: "resume" })).structuredContent.goal.status, "active");
+  assert.equal((await invoke({ kind: "clear" })).structuredContent.goal, null);
+
   agent.provider = "codex";
   assert.deepEqual(await read(), { error: "sessionChanged" });
+  assert.deepEqual(await invoke({ kind: "read" }), { isError: true, text: "Could not read the native Goal: sessionChanged." });
 });
 
 test("OpenCode rejects unsafe connection URLs and oversized objectives", async () => {

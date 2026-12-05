@@ -9,12 +9,16 @@ import {
 } from "@getpaseo/plugin/client";
 import { Icon, ScrollView, TextInput } from "@getpaseo/plugin/client/ui";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useEffect, useRef, useState } from "react";
-import { AppState, Platform, Pressable, StyleSheet, Text, useWindowDimensions, View } from "react-native";
+import { type ReactNode, useEffect, useRef, useState } from "react";
+import {
+  Animated, AppState, Easing, Platform, Pressable, StyleSheet, Text, useWindowDimensions, View,
+} from "react-native";
 import {
   changeGoal,
   formatDuration,
   GoalError,
+  goalProviderName,
+  isClaudeGoalObjective,
   matchesExpectedGoal,
   readGoal,
   reservedObjectives,
@@ -28,6 +32,7 @@ import {
 import { type GoalShortcuts, shortcutSettings } from "../shared/shortcuts";
 import { messages } from "./messages";
 import { GoalKeyboardScope, shortcutLabel } from "./shortcuts";
+import { useReducedMotion } from "./web";
 
 function goalKey(hostId: string, agentId: string, provider: GoalProvider) {
   return ["codex-goal", hostId, agentId, provider];
@@ -158,9 +163,9 @@ function GoalIndicator({
   const { seconds } = useGoalTime(data, dataUpdatedAt, readFailed);
   const elapsed = seconds === undefined ? null : formatDuration(seconds);
   const rounds = goal?.rounds === undefined ? null : t("rounds", { count: goal.rounds });
-  const unavailable = error instanceof GoalError && ["openCodeConnection", "unsupported"].includes(error.code);
+  const unavailable = error instanceof GoalError && ["openCodeConnection", "unsupported", "claudeVersion"].includes(error.code);
   const showReadFailure = readFailed && !unavailable && elapsed === null && rounds === null;
-  const label = unavailable ? t("pillUnsupportedProvider", { provider: "OpenCode" }) :
+  const label = unavailable ? t("pillUnsupportedProvider", { provider: provider === "claude" ? "Claude" : goalProviderName(provider) }) :
     elapsed ?? rounds ?? (showReadFailure ? t("pillReadFailed") : "Goal");
   const title = layout.compact ? "Goal" :
     ["Codex Goal", status, elapsed ? t("elapsed", { time: elapsed }) : rounds].filter(Boolean).join(" · ");
@@ -329,24 +334,29 @@ function GoalControls({
   const staleConfirmation = confirmClear && !matchesExpectedGoal(snapshot, confirmClear.threadId, confirmClear.goal);
   const objective = draft?.objective ?? "";
   const normalized = objective.trim();
-  const invalidObjective = reservedObjectives.test(normalized);
+  const invalidObjective = provider === "claude" && !isClaudeGoalObjective(normalized)
+    ? t("error.claudeObjective")
+    : reservedObjectives.test(normalized) ? t("error.invalidObjective") : null;
   const actionError = staleDraft || staleConfirmation ? t("error.staleAction") :
-    invalidObjective ? t("error.invalidObjective") : changeError;
+    invalidObjective ?? changeError;
   const submit = (action: GoalAction, base = snapshot) => mutation.mutate({ action, base });
   const dismiss = () => {
     setDraft(null);
     setConfirmClear(null);
     mutation.reset();
   };
-  const canResume = goal && ["paused", "blocked", "usage_limited"].includes(goal.status);
+  const canPause = provider !== "claude" && goal?.status === "active";
+  const canResume = provider !== "claude" && goal && ["paused", "blocked", "usage_limited"].includes(goal.status);
+  const canClear = goal && (provider !== "claude" || goal.status === "active");
   const viewing = !editing && !confirmClear;
   const save = !busy && editing && !staleDraft && normalized && !invalidObjective && normalized !== goal?.objective
     ? () => submit({ kind: "set", objective: normalized }, draft?.base) : undefined;
   const edit = !busy && viewing && goal ? () => setDraft({ objective: goal.objective, base: snapshot }) : undefined;
-  const clear = !busy && viewing && goal ? () => setConfirmClear(snapshot) : undefined;
-  const pauseResume = !busy && viewing && (goal?.status === "active" || canResume)
-    ? () => submit({ kind: goal?.status === "active" ? "pause" : "resume" }) : undefined;
+  const clear = !busy && viewing && canClear ? () => setConfirmClear(snapshot) : undefined;
+  const pauseResume = !busy && viewing && (canPause || canResume)
+    ? () => submit({ kind: canPause ? "pause" : "resume" }) : undefined;
   const progress = readFailed ? null : snapshot.progress;
+  const handoff = snapshot.handoff;
   const sizingText = objective === "" || objective.endsWith("\n") ? `${objective}\u200B` : objective;
 
   return (
@@ -370,38 +380,55 @@ function GoalControls({
 
       {editing ? (
         <View>
-          <View
-            aria-hidden
-            accessibilityElementsHidden
-            importantForAccessibility="no-hide-descendants"
-            pointerEvents="none"
-            style={{ minHeight: 86, maxHeight: maxObjectiveHeight ?? 180, overflow: "hidden", opacity: 0 }}
-          >
-            <Text style={[styles.bodyText, { padding: 11 }]}>{sizingText}</Text>
+          {!draft && !goal && handoff && !readFailed && (
+            <Pressable
+              accessibilityRole="button"
+              onPress={() => setDraft({ objective: handoff.objective, base: snapshot })}
+              style={({ pressed }) => [
+                styles.handoff,
+                { borderColor: colors.border, backgroundColor: pressed ? colors.surface2 : colors.surface1 },
+              ]}
+            >
+              <Text style={[styles.statusLabel, { color: colors.foreground, fontWeight: "600" }]}>
+                {t("bringGoal", { provider: goalProviderName(handoff.provider) })}
+              </Text>
+              <Icon name="ArrowRight" color={colors.foregroundMuted} size={16} />
+            </Pressable>
+          )}
+          <View>
+            <View
+              aria-hidden
+              accessibilityElementsHidden
+              importantForAccessibility="no-hide-descendants"
+              pointerEvents="none"
+              style={{ minHeight: 86, maxHeight: maxObjectiveHeight ?? 180, overflow: "hidden", opacity: 0 }}
+            >
+              <Text style={[styles.bodyText, { padding: 11 }]}>{sizingText}</Text>
+            </View>
+            <TextInput
+              accessibilityLabel={t("objective")}
+              autoFocus={Platform.OS === "web" && (!layout.compact || Boolean(draft))}
+              editable={!busy}
+              multiline
+              placeholder={t("placeholder", { provider: goalProviderName(provider) })}
+              placeholderTextColor={colors.foregroundMuted}
+              value={objective}
+              onChangeText={(text) => setDraft({ objective: text, base: draft?.base ?? snapshot })}
+              style={[
+                {
+                  minHeight: 86,
+                  padding: 10,
+                  borderWidth: 1,
+                  borderRadius: 8,
+                  borderColor: colors.border,
+                  color: colors.foreground,
+                  lineHeight: 21,
+                  textAlignVertical: "top",
+                },
+                styles.editor,
+              ]}
+            />
           </View>
-          <TextInput
-            accessibilityLabel={t("objective")}
-            autoFocus={Platform.OS === "web" && (!layout.compact || Boolean(draft))}
-            editable={!busy}
-            multiline
-              placeholder={t(provider === "opencode" ? "openCodePlaceholder" : "placeholder")}
-            placeholderTextColor={colors.foregroundMuted}
-            value={objective}
-            onChangeText={(text) => setDraft({ objective: text, base: draft?.base ?? snapshot })}
-            style={[
-              {
-                minHeight: 86,
-                padding: 10,
-                borderWidth: 1,
-                borderRadius: 8,
-                borderColor: colors.border,
-                color: colors.foreground,
-                lineHeight: 21,
-                textAlignVertical: "top",
-              },
-              styles.editor,
-            ]}
-          />
         </View>
       ) : goal && (
         <GoalOverview
@@ -437,7 +464,7 @@ function GoalControls({
             <Action
               {...actionProps}
               icon={goal ? "Check" : "Play"}
-              label={t(!goal ? "action.start" : provider === "opencode" ? "action.replace" :
+              label={t(!goal ? "action.start" : provider !== "codex" ? "action.replace" :
                 goal.status === "active" ? "action.save" : "action.saveAndResume")}
               shortcut={bindings?.save}
               onPress={save}
@@ -448,17 +475,19 @@ function GoalControls({
           </>
         ) : (
           <>
-            {goal?.status === "active" && (
+            {canPause && (
               <Action {...actionProps} icon="Pause" label={t("action.pause")} shortcut={bindings?.pauseResume} onPress={pauseResume} />
             )}
             {canResume && (
               <Action {...actionProps} icon="Play" label={t("action.resume")} shortcut={bindings?.pauseResume} onPress={pauseResume} />
             )}
             {goal && (
-              <Action {...actionProps} icon="Pencil" label={t(provider === "opencode" ? "action.replace" : "action.edit")}
+              <Action {...actionProps} icon="Pencil" label={t(provider !== "codex" ? "action.replace" : "action.edit")}
                 shortcut={bindings?.edit} onPress={edit} />
             )}
-            <Action {...actionProps} icon="Trash2" label={t("action.clear")} shortcut={bindings?.clear} destructive onPress={clear} />
+            {canClear && (
+              <Action {...actionProps} icon="Trash2" label={t("action.clear")} shortcut={bindings?.clear} destructive onPress={clear} />
+            )}
           </>
         )}
         {retryAction}
@@ -478,9 +507,6 @@ function GoalOverview({ theme, compact, goal, progress, maxHeight }: Pick<Plugin
 }) {
   const { t } = useTranslation(messages);
   const { colors } = theme;
-  const [expanded, setExpanded] = useState(false);
-  const [focused, setFocused] = useState(false);
-  const [hovered, setHovered] = useState(false);
   const objective = <Text selectable style={[styles.bodyText, { color: colors.foreground }]}>{goal.objective}</Text>;
   const body = (
     <View style={styles.overviewBody}>
@@ -493,7 +519,10 @@ function GoalOverview({ theme, compact, goal, progress, maxHeight }: Pick<Plugin
           {progress.userAction && <GoalNote theme={theme} label={t("userAction")} text={progress.userAction} />}
         </>
       )}
-      {!progress && goal.status === "blocked" && (
+      {!progress && goal.status === "blocked" && goal.reason && (
+        <GoalNote theme={theme} label={t("blocker")} text={goal.reason} />
+      )}
+      {!progress && goal.status === "blocked" && !goal.reason && goal.seconds !== null && (
         <Text style={[styles.bodyText, { color: colors.foregroundMuted }]}>{t("blockedDetail")}</Text>
       )}
       {goal.status === "paused" && goal.reason && <GoalNote theme={theme} label={t("pauseReason")} text={goal.reason} />}
@@ -505,43 +534,91 @@ function GoalOverview({ theme, compact, goal, progress, maxHeight }: Pick<Plugin
     <>
       {body}
       {progress && (
-        <>
-          <Pressable
-            accessibilityRole="button"
-            aria-expanded={expanded}
-            onFocus={() => setFocused(true)}
-            onBlur={() => setFocused(false)}
-            onHoverIn={() => setHovered(true)}
-            onHoverOut={() => setHovered(false)}
-            onPress={() => setExpanded((value) => !value)}
-            style={({ pressed }) => [
-              styles.objectiveToggle,
-              {
-                minHeight: compact ? 44 : 36,
-                borderColor: focused ? colors.accent : colors.border,
-                backgroundColor: pressed || hovered || focused ? colors.surface2 : colors.surface1,
-              },
-            ]}
-          >
-            <Text style={[styles.statusLabel, { color: colors.foreground, fontWeight: "600" }]}>
-              {t(expanded ? "hideObjective" : "showObjective")}
-            </Text>
-            <View aria-hidden style={{ flexShrink: 0 }}>
-              <Icon name={expanded ? "ChevronUp" : "ChevronDown"} color={colors.foregroundMuted} size={16} />
-            </View>
-          </Pressable>
-          {expanded && (
-            <View style={styles.overviewBody}>
-              {objective}
-            </View>
-          )}
-        </>
+        <GoalObjectiveDisclosure key={goal.id} theme={theme} compact={compact}>
+          {objective}
+        </GoalObjectiveDisclosure>
       )}
     </>
   );
   const style = [styles.overview, { backgroundColor: colors.surface1, borderColor: colors.border }];
   return compact ? <View style={style}>{content}</View> : (
     <ScrollView style={[style, { maxHeight }]}>{content}</ScrollView>
+  );
+}
+
+function GoalObjectiveDisclosure({ theme, compact, children }: Pick<PluginHostProps, "theme"> & {
+  compact: boolean;
+  children: ReactNode;
+}) {
+  const { t } = useTranslation(messages);
+  const { colors } = theme;
+  const reducedMotion = useReducedMotion();
+  const [expanded, setExpanded] = useState(false);
+  const [focused, setFocused] = useState(false);
+  const [hovered, setHovered] = useState(false);
+  const [contentHeight, setContentHeight] = useState(0);
+  const [reveal] = useState(() => new Animated.Value(0));
+
+  useEffect(() => {
+    const target = expanded ? 1 : 0;
+    if (reducedMotion) {
+      reveal.setValue(target);
+      return;
+    }
+    const animation = Animated.timing(reveal, {
+      toValue: target,
+      duration: expanded ? 200 : 160,
+      easing: Easing.out(Easing.cubic),
+      useNativeDriver: false,
+      isInteraction: false,
+    });
+    animation.start();
+    return () => animation.stop();
+  }, [expanded, reducedMotion, reveal]);
+
+  const height = reveal.interpolate({ inputRange: [0, 1], outputRange: [0, contentHeight] });
+  const rotate = reveal.interpolate({ inputRange: [0, 1], outputRange: ["0deg", "180deg"] });
+  return (
+    <>
+      <Pressable
+        accessibilityRole="button"
+        aria-expanded={expanded}
+        onFocus={() => setFocused(true)}
+        onBlur={() => setFocused(false)}
+        onHoverIn={() => setHovered(true)}
+        onHoverOut={() => setHovered(false)}
+        onPress={() => setExpanded((value) => !value)}
+        style={({ pressed }) => [
+          styles.objectiveToggle,
+          {
+            minHeight: compact ? 44 : 36,
+            borderColor: focused ? colors.accent : colors.border,
+            backgroundColor: pressed || hovered || focused ? colors.surface2 : colors.surface1,
+          },
+        ]}
+      >
+        <Text style={[styles.statusLabel, { color: colors.foreground, fontWeight: "600" }]}>
+          {t(expanded ? "hideObjective" : "showObjective")}
+        </Text>
+        <Animated.View aria-hidden style={{ flexShrink: 0, transform: [{ rotate }] }}>
+          <Icon name="ChevronDown" color={colors.foregroundMuted} size={16} />
+        </Animated.View>
+      </Pressable>
+      <Animated.View
+        aria-hidden={!expanded}
+        accessibilityElementsHidden={!expanded}
+        importantForAccessibility={expanded ? "auto" : "no-hide-descendants"}
+        pointerEvents={expanded ? "auto" : "none"}
+        style={{ height, opacity: reveal, overflow: "hidden" }}
+      >
+        <View
+          onLayout={({ nativeEvent: { layout } }) => setContentHeight(Math.ceil(layout.height))}
+          style={[styles.overviewBody, { position: "absolute", left: 0, right: 0, top: 0 }]}
+        >
+          {children}
+        </View>
+      </Animated.View>
+    </>
   );
 }
 
@@ -589,6 +666,18 @@ const styles = StyleSheet.create({
   overviewBody: {
     padding: 12,
     gap: 12,
+  },
+  handoff: {
+    flexDirection: "row",
+    justifyContent: "space-between",
+    alignItems: "center",
+    minHeight: 44,
+    gap: 8,
+    paddingHorizontal: 12,
+    paddingVertical: 8,
+    marginBottom: 8,
+    borderWidth: 1,
+    borderRadius: 8,
   },
   noteLabel: {
     fontSize: 12,

@@ -1,8 +1,8 @@
 {
   "name": "codex-goal",
-  "version": "0.1.12",
+  "version": "0.1.13",
   "license": "GPL-3.0-only",
-  "description": "Track Codex goal time and manage goals from the Paseo panel or chat.",
+  "description": "Native Codex, Claude Code, and OpenCode goals in Paseo, with a Goal panel and Goal Manager MCP tool.",
   "repository": {
     "type": "git",
     "url": "git+https://github.com/Fu021/paseo-codex-goal.git"
