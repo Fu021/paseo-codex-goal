@@ -20,7 +20,7 @@ Use HTTPS for an OpenCode server outside the local machine because requests can 
 
 ## Manage goals in chat
 
-The **Goal Manager** tool (`goal_manager`) is available in interactive sessions that receive Paseo tools, including via MCP. Ask “What is the current Goal?” in chat.
+The **Goal Manager** tool (`goal_manager`) is available in interactive sessions that receive Paseo tools, including via MCP. Ask “What is the current Goal?” in chat. The plugin prompts agents to check for an existing goal before tracking complex or ongoing work and to review it at milestones.
 
 Ask Antigravity to create, replace, extend, pause, resume, or clear a native goal. Goal Manager acknowledges the request and immediately dispatches it. The native command can replace the remainder of the current reply. Check the panel or ask again to confirm the outcome.
 
@@ -42,7 +42,7 @@ The panel shows the current task when Codex reports one. If the goal is blocked,
 
 ## Bring a goal across providers
 
-When you switch providers within the same Paseo conversation and the destination session has no goal, the editor automatically fills with the last unfinished objective recorded by the plugin. Confirm it to create a goal in the destination session. Elapsed time, rounds, and notes belong to the original session. The plugin stores the objective in that conversation’s metadata on the Paseo host.
+When you switch providers in the same Paseo conversation and the destination session has no goal, the editor fills in the last unfinished objective. When switching from Claude Code or Antigravity to Codex, choose **Bring goal over** to preserve the goal state. In Codex chat, ask to bring the goal over and the Goal Manager can apply the same handoff. Elapsed time, rounds, and notes belong to the original session.
 
 ## Keyboard shortcuts
 

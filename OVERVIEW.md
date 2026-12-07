@@ -1,8 +1,8 @@
 # Codex Goal
 
-Open the Goal panel beside the Paseo composer to see what your agent is working toward and whether the goal is in progress, paused, blocked, or complete. The panel works on desktop and mobile. In chat, ask “What’s the current goal?” to use the Goal Manager tool (`goal_manager`).
+Open the Goal panel beside the Paseo composer to see what your agent is working toward and whether the goal is in progress, paused, blocked, or complete. The panel works on desktop and mobile. In chat, ask “What’s the current goal?” to use the Goal Manager tool (`goal_manager`). Agents that receive the tool are prompted to use it for complex or ongoing work.
 
-Codex, Claude Code, configured OpenCode, and Antigravity use their provider’s native goal. Other providers use a goal saved in Paseo and labeled **Paseo plugin goal**. If you switch providers in the same conversation and the destination has no goal, the editor automatically fills in the last unfinished objective. Confirm it to start tracking there.
+Codex, Claude Code, configured OpenCode, and Antigravity use their provider’s native goal. Other providers use a goal saved in Paseo and labeled **Paseo plugin goal**. If you switch providers in the same conversation and the destination has no goal, the editor fills in the last unfinished objective. When switching from Claude Code or Antigravity to Codex, confirming the handoff preserves the goal state.
 
 ## Setup
 

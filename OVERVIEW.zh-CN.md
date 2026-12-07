@@ -1,8 +1,8 @@
 # Codex Goal
 
-打开 Paseo 输入框旁的 Goal 面板，即可查看 Agent 正在推进的目标，以及目标是否进行中、已暂停、受阻或完成。桌面和手机均可使用。在聊天中问「当前目标是什么？」，即可使用 Goal Manager 工具（`goal_manager`）。
+打开 Paseo 输入框旁的 Goal 面板，即可查看 Agent 正在推进的目标，以及目标是否进行中、已暂停、受阻或完成。桌面和手机均可使用。在聊天中问「当前目标是什么？」，即可使用 Goal Manager 工具（`goal_manager`）。接收到该工具的 Agent 会收到指引，主动用 Goal 跟进复杂或持续的任务。
 
-Codex、Claude Code、已配置的 OpenCode 和 Antigravity 使用各自的原生目标。其他提供方使用保存在 Paseo 中的目标，面板标明「Paseo 插件目标」。在同一对话中切换提供方时，如果新会话还没有目标，编辑框会自动填入上次未完成的目标。确认正文后即可开始跟踪。
+Codex、Claude Code、已配置的 OpenCode 和 Antigravity 使用各自的原生目标。其他提供方使用保存在 Paseo 中的目标，面板标明「Paseo 插件目标」。在同一对话中切换提供方时，如果新会话还没有目标，编辑框会自动填入上次未完成的目标。从 Claude Code 或 Antigravity 切到 Codex 时，确认带入即可保留目标状态。
 
 ## 使用要求
 

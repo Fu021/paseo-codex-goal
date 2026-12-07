@@ -22,11 +22,13 @@ const antigravity = loadTypeScript(new URL("../server/antigravity.ts", import.me
 const pluginGoal = loadTypeScript(new URL("../server/plugin-goal.ts", import.meta.url), {
   modules: { "../shared/goal": goal },
 });
+let createStoppedCodexGoal;
 const { default: contribute } = loadTypeScript(new URL("../index.server.ts", import.meta.url), {
   modules: {
     "./shared/goal": goal, "./shared/shortcuts": shortcuts, "./server/store": store,
     "./server/opencode": {}, "./server/claude": claude,
     "./server/antigravity": antigravity, "./server/plugin-goal": pluginGoal,
+    "./server/codex-handoff": { createStoppedCodexGoal: (...args) => createStoppedCodexGoal(...args) },
   },
 });
 
@@ -152,7 +154,7 @@ test("Claude commands require session capability, protect against stale changes,
     agentId: "agent", provider: "claude", threadId: snapshot.threadId, expected: snapshot.goal, action,
   }, { paseo });
 
-  const handoff = { provider: "codex", threadId: "codex-thread", objective: "Test results" };
+  const handoff = { provider: "codex", threadId: "codex-thread", objective: "Test results", status: "active" };
   const sourceGoal = (await read("codex")).goal;
   assert.equal(sourceGoal.seconds, 42);
   assert.deepEqual(agent.metadata["codex-goal.handoff"], handoff);
@@ -191,7 +193,9 @@ test("Claude commands require session capability, protect against stale changes,
   assert.equal(active.goal.seconds, null);
   assert.notEqual(active.goal.id, sourceGoal.id);
   assert.equal(active.handoff, undefined);
-  assert.deepEqual(agent.metadata["codex-goal.handoff"], { provider: "claude", threadId: sessionId, objective: "Test results" });
+  assert.deepEqual(agent.metadata["codex-goal.handoff"], {
+    provider: "claude", threadId: sessionId, objective: "Test results", status: "active",
+  });
 
   agent.status = "running";
   assert.deepEqual(await invoke({ kind: "read" }), { structuredContent: { goal: active.goal, progress: null } });
@@ -311,7 +315,64 @@ test("Claude commands require session capability, protect against stale changes,
   assert.equal((await read()).goal, null);
   assert.equal(sent.length, commandCount);
 
+  const source = await change(await read(), { kind: "set", objective: "Keep the handoff paused" });
+  const sourcePaused = await change(source, { kind: "pause" });
+  const legacyHandoff = { provider: "claude", threadId: sessionId, objective: sourcePaused.goal.objective };
+  agent.metadata["codex-goal.handoff"] = legacyHandoff;
+  agent.provider = "codex";
+  agent.runtimeInfo = { sessionId: "fresh-codex-thread" };
+  const destination = await read("codex");
+  assert.equal(destination.goal, null);
+  assert.deepEqual(destination.handoff, { ...legacyHandoff, status: "paused" });
+  const adoptFromPanel = (handoff) => handlers.get(goal.changeGoal.name)({
+    agentId: agent.id, provider: "codex", threadId: destination.threadId, expected: null,
+    handoff, action: { kind: "set", objective: handoff.objective },
+  }, { paseo });
+  createStoppedCodexGoal = async ({ threadId, objective, status }, signal, checkDestination) => {
+    assert.equal(agent.runtimeInfo.sessionId, threadId);
+    assert.ok(!signal.aborted);
+    await checkDestination();
+    const database = new DatabaseSync(join(root, "goals_1.sqlite"));
+    try {
+      database.prepare("INSERT INTO thread_goals VALUES (?, ?, ?, ?, ?, ?)").run(
+        threadId, randomUUID(), objective, status, 0, Date.now(),
+      );
+    } finally {
+      database.close();
+    }
+  };
+  const commandsBeforeHandoff = sent.length;
+  handle.commands = async () => ({ commands: [{ name: "goal", kind: "command" }] });
+  assert.deepEqual(await adoptFromPanel({ ...destination.handoff, status: "active" }), { error: "goalChanged" });
+  const adopted = await adoptFromPanel(destination.handoff);
+  assert.equal(adopted.goal.status, "paused");
+  assert.equal(adopted.goal.objective, sourcePaused.goal.objective);
+  assert.equal(adopted.goal.seconds, 0);
+  assert.equal(sent.length, commandsBeforeHandoff);
+  assert.deepEqual(await adoptFromPanel(destination.handoff), { error: "goalChanged" });
+
+  const blockedObjective = "Keep the handoff blocked";
+  for (const attachment of [
+    { sentinel: true, met: false, condition: blockedObjective },
+    { met: false, failed: true, condition: blockedObjective, reason: "Waiting for input" },
+  ]) {
+    await appendFile(transcript, `${JSON.stringify(record(randomUUID(), attachment))}\n`);
+  }
+  agent.runtimeInfo = { sessionId: "blocked-codex-thread" };
+  agent.metadata["codex-goal.handoff"] = legacyHandoff;
+  const { tools: [codexTool] } = await hooks.get("agent.open.before")({
+    request: { provider: "codex", purpose: "interactive", background: false, tools: [] },
+  }, hookContext);
+  const action = { kind: "handoff" };
+  assert.equal(codexTool.input.safeParse({ action }).success, true);
+  const blocked = (await codexTool.execute({ action }, { agent, ...hookContext })).structuredContent.goal;
+  assert.equal(blocked.status, "blocked");
+  assert.equal(blocked.objective, blockedObjective);
+  assert.equal(sent.length, commandsBeforeHandoff);
+
   handle.commands = async () => ({ commands: [] });
+  agent.provider = "claude";
+  agent.runtimeInfo = { sessionId };
   assert.deepEqual(await read(), { error: "claudeVersion" });
   agent.provider = "codex";
   agent.runtimeInfo = { sessionId: "codex-thread" };

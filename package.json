@@ -1,6 +1,6 @@
 {
   "name": "codex-goal",
-  "version": "0.1.14",
+  "version": "0.1.15",
   "license": "GPL-3.0-only",
   "description": "Track native and plugin goals in Paseo with the Goal panel and Goal Manager MCP tool.",
   "repository": {

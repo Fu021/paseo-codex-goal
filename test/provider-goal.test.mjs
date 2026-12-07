@@ -15,7 +15,8 @@ const { default: contribute } = loadTypeScript(new URL("../index.server.ts", imp
   modules: {
     "./shared/goal": goal, "./shared/shortcuts": shortcuts,
     "./server/antigravity": antigravity, "./server/plugin-goal": pluginGoal,
-    "./server/claude": {}, "./server/opencode": {}, "./server/store": {},
+    "./server/claude": {}, "./server/opencode": {}, "./server/codex-handoff": {},
+    "./server/store": { sqliteHome: async () => "", readNativeGoal: async () => null },
   },
 });
 const signal = new AbortController().signal;
@@ -76,9 +77,9 @@ function setup(context, provider) {
   const open = (request = {}) => hooks.get("agent.open.before")({
     request: { provider, background: false, purpose: "interactive", tools: [], ...request },
   }, { paseo, signal });
-  const read = () => handlers.get(goal.readGoal.name)({ provider, agentId: agent.id }, { paseo });
+  const read = () => handlers.get(goal.readGoal.name)({ provider: agent.provider, agentId: agent.id }, { paseo });
   const change = (base, action) => handlers.get(goal.changeGoal.name)({
-    provider, agentId: agent.id, threadId: base.threadId, expected: base.goal, action,
+    provider: agent.provider, agentId: agent.id, threadId: base.threadId, expected: base.goal, handoff: base.handoff, action,
   }, { paseo });
   const invokeRaw = async (action) => {
     const { tools: [tool] } = await open();
@@ -222,4 +223,33 @@ test("Antigravity applies changes immediately, pauses and restores the same obje
   env.setSegment(env.entries.length + 1);
   assert.equal((await env.read()).goal, null);
   assert.equal(env.sent.length, 2);
+});
+
+test("Codex handoff checks the source Antigravity command and saved pause", async (context) => {
+  const env = setup(context, "antigravity");
+  env.setFinishImmediately(false);
+  const active = await env.change(await env.read(), { kind: "set", objective: "Verify the next milestone" });
+  const paused = await env.change(active, { kind: "pause" });
+  assert.equal(paused.goal.status, "paused");
+
+  env.agent.provider = "codex";
+  env.agent.runtimeInfo.sessionId = "codex-thread";
+  env.setSegment(env.entries.length + 1);
+  const preview = await env.read();
+  assert.deepEqual(preview.handoff, {
+    provider: "antigravity", threadId: "session-a", objective: paused.goal.objective, status: "paused",
+  });
+  const stored = env.agent.metadata["codex-goal.handoff"];
+  delete env.agent.metadata[antigravity.antigravityControlKey(stored.threadId)];
+  assert.equal((await env.read()).handoff.status, "active");
+  assert.deepEqual(await env.change(preview, { kind: "set", objective: paused.goal.objective }), { error: "goalChanged" });
+
+  env.agent.metadata[antigravity.antigravityControlKey(stored.threadId)] = {
+    commandId: active.goal.id, paused: paused.goal,
+  };
+  env.entries.push({
+    provider: "antigravity", turnId: active.goal.id, seqStart: env.entries.length + 1,
+    item: { type: "assistant_message", text: "Verified. <!-- GOAL_COMPLETE -->" },
+  });
+  assert.equal((await env.read()).handoff, undefined);
 });

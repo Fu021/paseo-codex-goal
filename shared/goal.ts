@@ -19,7 +19,12 @@ export const goalHandoff = z.object({
   provider: goalProvider,
   threadId: z.string(),
   objective: z.string(),
+  status: goalIdentity.shape.status.exclude(["complete"]).optional(),
 });
+
+export function supportsCodexHandoff(provider: string | undefined) {
+  return provider === "claude" || provider === "antigravity";
+}
 
 const goalProviderNames = new Map([
   ["codex", "Codex"],
@@ -63,7 +68,7 @@ export const snapshotSchema = z.object({
 const goalError = z.enum([
   "unavailable", "read", "busy", "unsupported", "goalChanged", "noGoal", "sessionChanged", "unconfirmed",
   "progressStatus", "progressWrite", "goalWrite", "objectiveLength", "antigravityTurnActive",
-  "openCodeConnection", "openCodeObjective", "claudeObjective", "claudeVersion", "claudeTurnActive",
+  "openCodeConnection", "openCodeObjective", "claudeObjective", "claudeVersion", "claudeTurnActive", "codexHandoff",
 ]);
 const goalResult = z.union([snapshotSchema, z.object({ error: goalError })]);
 
@@ -110,6 +115,7 @@ export const changeGoal = defineRpc({
     provider: goalProvider.optional(),
     threadId: z.string().nullable(),
     expected: goalIdentity.nullable(),
+    handoff: goalHandoff.optional(),
     action: z.discriminatedUnion("kind", [
       z.object({
         kind: z.literal("set"),

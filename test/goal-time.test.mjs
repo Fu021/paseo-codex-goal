@@ -23,7 +23,7 @@ const pluginGoal = loadTypeScript(new URL("../server/plugin-goal.ts", import.met
 const { default: contribute } = loadTypeScript(new URL("../index.server.ts", import.meta.url), {
   modules: {
     "./shared/goal": goal, "./shared/shortcuts": shortcuts, "./server/store": store,
-    "./server/opencode": opencode, "./server/claude": {},
+    "./server/opencode": opencode, "./server/claude": {}, "./server/codex-handoff": {},
     "./server/antigravity": antigravity, "./server/plugin-goal": pluginGoal,
   },
 });

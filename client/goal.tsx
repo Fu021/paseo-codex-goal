@@ -22,6 +22,7 @@ import {
   matchesExpectedGoal,
   readGoal,
   reservedObjectives,
+  supportsCodexHandoff,
   unwrapGoal,
   type Goal,
   type GoalAction,
@@ -283,6 +284,7 @@ function GoalControls({
   const mutation = useMutation({
     mutationFn: ({ action, base }: { action: GoalAction; base: GoalSnapshot }) => unwrapGoal(change({
       agentId, provider, action, threadId: base.threadId, expected: base.goal,
+      handoff: action.kind === "set" && provider === "codex" ? base.handoff : undefined,
     })),
     onSuccess: async (snapshot) => {
       await cache.cancelQueries({ queryKey: key });
@@ -325,6 +327,9 @@ function GoalControls({
   const staleDraft = draft && !matchesExpectedGoal(snapshot, draft.base.threadId, draft.base.goal);
   const staleConfirmation = confirmClear && !matchesExpectedGoal(snapshot, confirmClear.threadId, confirmClear.goal);
   const handoff = !goal && !readFailed ? snapshot.handoff : undefined;
+  const selectedHandoff = draft ? draft.base.handoff : handoff;
+  const codexHandoff = provider === "codex" && supportsCodexHandoff(selectedHandoff?.provider) ? selectedHandoff : undefined;
+  const displayedHandoff = codexHandoff ?? (!draft ? handoff : undefined);
   const objective = draft?.objective ?? handoff?.objective ?? "";
   const normalized = objective.trim();
   const invalidObjective = provider === "claude" && !isClaudeGoalObjective(normalized)
@@ -376,9 +381,11 @@ function GoalControls({
 
       {editing ? (
         <View>
-          {handoff && !draft && (
+          {displayedHandoff && (
             <Text style={{ color: colors.foregroundMuted, marginBottom: 8 }}>
-              {t("goalFrom", { provider: goalProviderName(handoff.provider) })}
+              {codexHandoff?.status ? t("goalFromStatus", {
+                provider: goalProviderName(codexHandoff.provider), status: t(`status.${codexHandoff.status}`),
+              }) : t("goalFrom", { provider: goalProviderName(displayedHandoff.provider) })}
             </Text>
           )}
           <View>
@@ -449,8 +456,8 @@ function GoalControls({
           <>
             <Action
               {...actionProps}
-              icon={goal ? "Check" : "Play"}
-              label={t(!goal ? pluginGoal ? "action.save" : "action.start" : replacesGoal ? "action.replace" :
+              icon={goal || codexHandoff ? "Check" : "Play"}
+              label={t(!goal ? codexHandoff ? "action.adopt" : pluginGoal ? "action.save" : "action.start" : replacesGoal ? "action.replace" :
                 goal.status === "active" ? "action.save" : "action.saveAndResume")}
               shortcut={bindings?.save}
               onPress={save}

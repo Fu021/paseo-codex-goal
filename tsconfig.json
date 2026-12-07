@@ -11,5 +11,5 @@
     "noEmit": true,
     "esModuleInterop": true
   },
-  "include": ["**/*.ts", "**/*.tsx"]
+  "include": ["index.client.tsx", "index.server.ts", "client/**/*", "server/**/*", "shared/**/*"]
 }

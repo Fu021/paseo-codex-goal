@@ -4,19 +4,20 @@ import { setTimeout as delay } from "node:timers/promises";
 import { z } from "zod";
 import {
   changeGoal, estimateGoalSeconds, GoalError, goalHandoff, goalObjective, goalProgress, isClaudeGoalObjective,
-  matchesExpectedGoal, readGoal,
-  type GoalAction, type GoalProgress, type GoalProvider, type GoalSnapshot,
+  matchesExpectedGoal, readGoal, supportsCodexHandoff,
+  type GoalAction, type GoalHandoff, type GoalProgress, type GoalProvider, type GoalSnapshot,
 } from "./shared/goal";
 import { shortcutSettings } from "./shared/shortcuts";
-import { antigravityControlKey, readAntigravityGoal, type AntigravityGoal } from "./server/antigravity";
+import { antigravityControl, antigravityControlKey, readAntigravityGoal, type AntigravityGoal } from "./server/antigravity";
 import { claudePausedGoal, claudePauseKey, readClaudeGoal } from "./server/claude";
+import { createStoppedCodexGoal } from "./server/codex-handoff";
 import { openCodeConnection, readOpenCodeGoal, sendOpenCodeGoal } from "./server/opencode";
 import { editPluginGoal, readPluginGoal, writePluginGoal } from "./server/plugin-goal";
 import { readNativeGoal, sqliteHome } from "./server/store";
 
 type Paseo = PluginHandlerContext["paseo"];
 type InspectedGoal = AntigravityGoal & { claudeClearedObjective?: string };
-type GoalChangeBase = Pick<z.output<typeof changeGoal.input>, "threadId" | "expected">;
+type GoalChangeBase = Pick<z.output<typeof changeGoal.input>, "threadId" | "expected" | "handoff">;
 type GoalEdit = GoalAction | { kind: "create"; objective: string } | { kind: "append"; objective: string };
 type Interrupt = { turnId: string; confirmationSignal: AbortSignal };
 type NativeRequest = { threadId: string | null; turnId: string; error?: string };
@@ -24,6 +25,7 @@ type NativeRequest = { threadId: string | null; turnId: string; error?: string }
 const providerEnvironment = z.record(z.string(), z.string()).optional();
 const progressMetadataKey = "codex-goal.progress";
 const handoffMetadataKey = "codex-goal.handoff";
+const storedHandoff = goalHandoff.extend({ commandId: z.string().optional() });
 const goalToolName = "goal_manager";
 const goalToolTitle = "Goal Manager";
 const storedProgress = z.object({ threadId: z.string(), goalId: z.string(), progress: goalProgress });
@@ -39,6 +41,11 @@ const goalMaintenance = [
   "Use append only for a small independent addition to an objective that is already concise and current. Keep routine progress in the chat.",
 ].join(" ");
 const handoffInstructions = "If read offers an objective from a previous provider, create it in this session only if the user asks to bring it over.";
+const codexHandoffInstructions = "If read offers a Claude Code or Antigravity handoff, use action kind handoff when the user asks to bring it over. It preserves the source state and requires an empty destination. Wait for the user's confirmation before adopting any handoff.";
+const goalTrackingInstructions = [
+  "Proactively use Goal Manager for multi-step work, ongoing follow-up, or tasks with acceptance conditions that need evidence across turns. Read first. Reuse an existing Goal. If no Goal or handoff exists, create a concise Goal with the outcome and acceptance conditions.",
+  "When read offers a handoff, wait for the user to confirm it or request a fresh Goal. Keep the objective current as the plan changes. Check the Goal at milestones and verify the acceptance conditions before treating it as complete. Leave a paused Goal paused until the user asks to resume. For simple requests, Goal controls, or when all work must wait for user input, handle the immediate request.",
+].join(" ");
 const progressInstructions = [
   "For a tracked Goal, use the progress action with its current goalId and progress.kind task when you start or switch to a meaningful task. Keep it to one sentence in the user's language. Routine progress belongs in chat.",
   "Once the native Goal is blocked, use progress.kind blocked to record the concrete reason and, only when the user can resolve it, the exact userAction. Use this action to refresh the panel note if the blocker changes. It never changes the Goal, its state, or its timer.",
@@ -48,31 +55,36 @@ const codexInstructions = [
   `Always use the Paseo tool ${goalToolName} for Goal reads, creation, objective edits, appends, pauses, resumptions, and clears in this session. If it is deferred, call tool_search for ${goalToolName}. Do not use get_goal or create_goal, or call update_goal to pause. If the Paseo tool is unavailable, report that the requested operation needs Paseo tool injection instead of switching to a built-in tool.`,
   `Call ${goalToolName} with action kind create for a new Goal, including the first Goal in a fresh session. This replaces an existing Goal and resets its timer. Use set to rewrite the current objective and keep its timer. Both set and append activate the Goal, so defer maintenance edits while a Goal should stay paused or blocked.`,
   goalMaintenance,
-  handoffInstructions,
+  codexHandoffInstructions,
+  goalTrackingInstructions,
   progressInstructions,
   "Use the native update_goal tool only to report actual completion or mark a blocker under Codex's Goal rules.",
-  "Proactively use a Goal for complex work or a growing task queue when the user has requested ongoing tracking.",
   `When the user says a missing prerequisite is now available, check the current Goal even if they don't mention it by name. If the Goal is blocked and you can now proceed, call ${goalToolName} with action kind resume before continuing the work. If the tool is deferred, look it up by name. Resume without waiting for a separate request. Leave a deliberately paused Goal paused until the user asks to continue.`,
 ].join(" ");
 const claudeInstructions = [
   `Use the Paseo tool ${goalToolName} for this session's native Goal. If tool discovery is deferred, search for ${goalToolName}.`,
-  "Use read for the objective, state, and last change result. Use create for a new Goal, set for a replacement, append for a small addition, and clear to remove a Goal. When explicitly asked, use pause to stop the native Goal and save its objective, or resume to restart that objective in the same conversation.",
+  `When the user asks to pause, call ${goalToolName} with {"action":{"kind":"pause"}} immediately. When asked to continue, use {"action":{"kind":"resume"}}. If earlier instructions say pause is unavailable, rediscover the tool and inspect its current input schema. Clear only when the user asks to remove the Goal.`,
+  goalTrackingInstructions,
+  "Use read for the objective, state, and last change result. Use create for a new Goal, set for a replacement, and append for a small addition.",
   "Apply explicitly requested changes immediately. A change that sends a native command can replace the current chat turn. Call the tool once. The panel or a later read can confirm the outcome.",
   handoffInstructions,
 ].join(" ");
 const openCodeInstructions = [
   `Use the Paseo tool ${goalToolName} for this session's native Goal. If tool discovery is deferred, search for ${goalToolName}.`,
+  goalTrackingInstructions,
   "Use read to check the objective, status, native round count, and any pause reason. Use create to set a new objective and set to replace the full objective. Both start a new Goal and reset the round count.",
   handoffInstructions,
   "Use pause or clear only when explicitly requested. Resume a manually paused Goal only when the user asks. Use resume to continue the same Goal with a fresh round budget. Report a change only after the tool confirms the native state.",
 ].join(" ");
 const antigravityInstructions = [
-  `Use ${goalToolName} to read the native Antigravity Goal or request a new /goal run.`,
-  "Use create for a new objective or set for a replacement. Use pause to stop the run and save its objective, resume to restart that objective, or clear to remove the goal. Only make these changes when explicitly requested. Changes apply immediately and may replace the current chat turn. Call the tool once. The panel or a later read can confirm the outcome.",
+  `Use ${goalToolName} to read the native Antigravity Goal or request a new /goal run. If tool discovery is deferred, search for ${goalToolName}.`,
+  goalTrackingInstructions,
+  "Use create to start tracking eligible work or set to replace the objective as the plan changes. Only pause, resume, or clear when the user asks. Pause stops the run and saves its objective. Resume restarts that objective. Changes apply immediately and may replace the current chat turn. Call the tool once. The panel or a later read can confirm the outcome.",
   handoffInstructions,
 ].join(" ");
 const pluginGoalInstructions = [
-  `Use ${goalToolName} to track a Paseo plugin Goal in this conversation when the user requests ongoing tracking.`,
+  `Use ${goalToolName} to track a Paseo plugin Goal in this conversation. If tool discovery is deferred, search for ${goalToolName}.`,
+  goalTrackingInstructions,
   "The plugin stores the objective and status. It does not automatically run, pause, or resume the agent.",
   "Use create for a new Goal. Use set to revise the full objective with the same ID, or append for a small addition. Both activate the Goal. Use progress with the current Goal ID to save a short current-task note while active. Use complete after verifying the objective is achieved. Only pause, resume, or clear when the user asks.",
   handoffInstructions,
@@ -307,21 +319,59 @@ export default function contribute(server: PluginServerContext) {
   const nativeRequests = new Map<string, NativeRequest>();
   const lifetime = new AbortController();
 
+  async function getHandoff(
+    paseo: Paseo, agent: Awaited<ReturnType<typeof readAgent>>, provider: GoalProvider, threadId: string | null,
+    signal: AbortSignal,
+  ): Promise<GoalHandoff | undefined> {
+    const stored = storedHandoff.safeParse(agent.metadata?.[handoffMetadataKey]).data;
+    if (!stored || (stored.provider === provider && stored.threadId === threadId)) return;
+    const { commandId, ...previous } = stored;
+    if (provider === "codex" && previous.provider === "antigravity") {
+      const control = antigravityControl.safeParse(agent.metadata?.[antigravityControlKey(previous.threadId)]).data;
+      if (control && (commandId ? control.commandId === commandId : control.paused?.objective === previous.objective)) {
+        if (!control.paused) return;
+        if (commandId && !(await readAntigravityGoal(
+          paseo.agents.ref(agent.id), previous.threadId, signal, commandId,
+        )).goal) return;
+        return { ...previous, objective: control.paused.objective, status: "paused" };
+      }
+      if (commandId) {
+        const { goal } = await readAntigravityGoal(paseo.agents.ref(agent.id), previous.threadId, signal, commandId);
+        return goal ? { ...previous, objective: goal.objective, status: "active" } : undefined;
+      }
+      if (previous.status === "paused") return;
+      return { ...previous, status: "active" };
+    }
+    if (provider !== "codex" || previous.provider !== "claude") return previous;
+
+    const { config } = await paseo.config.get();
+    const env = providerEnvironment.parse(config.providers.claude?.env) ?? {};
+    const { goal } = await readClaudeGoal(
+      agent.cwd, env.CLAUDE_CONFIG_DIR ?? process.env.CLAUDE_CONFIG_DIR, previous.threadId, signal,
+      claudePausedGoal.safeParse(agent.metadata?.[claudePauseKey(previous.threadId)]).data,
+    );
+    if (goal && goal.status !== "complete") return { ...previous, objective: goal.objective, status: goal.status };
+  }
+
   async function rememberGoal(
     paseo: Paseo, agentId: string, provider: GoalProvider, { claudeClearedObjective, commandId, ...snapshot }: InspectedGoal,
   ) {
     const agent = await readAgent(paseo, agentId, provider);
     const threadId = agent.runtimeInfo?.sessionId ?? agent.persistence?.sessionId ?? null;
     if (snapshot.threadId !== threadId) throw new GoalError("sessionChanged");
-    const previous = goalHandoff.safeParse(agent.metadata?.[handoffMetadataKey]).data;
+    const previous = storedHandoff.safeParse(agent.metadata?.[handoffMetadataKey]).data;
     const { goal } = snapshot;
     if (!goal && previous && (previous.provider !== provider || previous.threadId !== threadId)) {
-      return { ...snapshot, handoff: previous };
+      const handoff = await getHandoff(paseo, agent, provider, threadId, lifetime.signal);
+      return handoff ? { ...snapshot, handoff } : snapshot;
     }
     if (!threadId || (provider === "claude" && !goal && claudeClearedObjective === undefined)) return snapshot;
-    const current = goal && goal.status !== "complete" ? { provider, threadId, objective: goal.objective } : null;
+    const current = goal && goal.status !== "complete" ? {
+      provider, threadId, objective: goal.objective, status: goal.status, ...(commandId ? { commandId } : {}),
+    } : null;
     const unchanged = current
-      ? previous?.provider === provider && previous.threadId === threadId && previous.objective === current.objective
+      ? previous?.provider === provider && previous.threadId === threadId &&
+        previous.objective === current.objective && previous.status === current.status && previous.commandId === commandId
       : previous?.provider !== provider || previous.threadId !== threadId;
     if (!unchanged) {
       try {
@@ -351,8 +401,60 @@ export default function contribute(server: PluginServerContext) {
     }
   }
 
+  async function adoptGoal(
+    paseo: Paseo, agentId: string, before: GoalSnapshot, signal: AbortSignal,
+    expected?: GoalHandoff, editedObjective?: string,
+  ) {
+    if (before.goal) throw new GoalError("goalChanged");
+    const agent = await readAgent(paseo, agentId, "codex");
+    const source = await getHandoff(paseo, agent, "codex", before.threadId, signal);
+    if (!source || !supportsCodexHandoff(source.provider)) throw new GoalError(expected ? "goalChanged" : "noGoal");
+    if (expected && (source.provider !== expected.provider || source.threadId !== expected.threadId || source.objective !== expected.objective ||
+      source.status !== expected.status)) throw new GoalError("goalChanged");
+    const objective = newGoalObjective.safeParse(editedObjective ?? source.objective).data;
+    if (!objective) throw new GoalError("objectiveLength");
+    let threadId = before.threadId;
+    if (source.status !== "active" && !threadId) {
+      for (const milliseconds of [150, 350, 700, 1300, 2000]) {
+        await delay(milliseconds, undefined, { signal });
+        const current = await readAgent(paseo, agentId, "codex");
+        threadId = current.runtimeInfo?.sessionId ?? current.persistence?.sessionId ?? null;
+        if (threadId) break;
+      }
+    }
+    const checkDestination = async () => {
+      const current = await inspectGoal(paseo, agentId, "codex", signal);
+      if (threadId && current.threadId !== threadId) throw new GoalError("sessionChanged");
+      if (current.goal) throw new GoalError("goalChanged");
+      return current;
+    };
+    if (source.status === "active") {
+      const current = await checkDestination();
+      return sendGoalCommand(paseo, agentId, { kind: "set", objective }, current, signal);
+    }
+    if ((source.status !== "paused" && source.status !== "blocked") || !threadId) {
+      throw new GoalError("codexHandoff");
+    }
+    const { config } = await paseo.config.get();
+    const runtime = config.providers.codex;
+    const env = providerEnvironment.parse(runtime?.env) ?? {};
+    try {
+      await createStoppedCodexGoal({
+        cwd: agent.cwd, env, command: runtime?.command, threadId, objective, status: source.status,
+      }, signal, async () => { await checkDestination(); });
+    } catch (error) {
+      if (error instanceof GoalError) throw error;
+      signal.throwIfAborted();
+      throw new GoalError("codexHandoff");
+    }
+    const after = await inspectGoal(paseo, agentId, "codex", signal);
+    if (after.threadId !== threadId) throw new GoalError("sessionChanged");
+    if (after.goal?.status !== source.status || after.goal.objective !== objective) throw new GoalError("unconfirmed");
+    return after;
+  }
+
   async function applyGoalEdit(
-    paseo: Paseo, agentId: string, edit: GoalEdit, signal: AbortSignal, base?: GoalChangeBase,
+    paseo: Paseo, agentId: string, edit: GoalEdit | { kind: "handoff" }, signal: AbortSignal, base?: GoalChangeBase,
     provider: GoalProvider = "codex", nativeOnly = false, request?: NativeRequest,
   ) {
     const currentRequest = nativeRequests.get(agentId);
@@ -366,6 +468,14 @@ export default function contribute(server: PluginServerContext) {
       const before = await inspectGoal(paseo, agentId, provider, signal, provider === "antigravity");
       if (request && before.threadId !== request.threadId) throw new GoalError("sessionChanged");
       if (base && !matchesExpectedGoal(before, base.threadId, base.expected)) throw new GoalError("goalChanged");
+
+      if (edit.kind === "handoff" || (edit.kind === "set" && provider === "codex" && supportsCodexHandoff(base?.handoff?.provider))) {
+        if (provider !== "codex") throw new GoalError("unsupported");
+        const after = await adoptGoal(
+          paseo, agentId, before, signal, base?.handoff, edit.kind === "set" ? edit.objective : undefined,
+        );
+        return rememberGoal(paseo, agentId, provider, after);
+      }
 
       if (before.source === "plugin") {
         if (nativeOnly) throw new GoalError("sessionChanged");
@@ -599,14 +709,14 @@ export default function contribute(server: PluginServerContext) {
     title: goalToolTitle,
     description: [
       "Read and manage the native Goal for the current Paseo session. Use this tool for all Goal reads, creation, objective edits, appends, pauses, resumptions, and clears. In Codex, use update_goal only to record completion or a blocker. Do not use the built-in get_goal or create_goal.",
-      "For complex work or a growing task queue, proactively check the Goal and keep its objective current when the user's instructions call for tracking that work.",
+      goalTrackingInstructions,
       "Use read to check the current objective and state. If the Goal is blocked and the user supplies the missing information or otherwise resolves the blocker, verify that the work can proceed, call resume, and continue the existing Goal without waiting for a separate resume request.",
       "If the blocker remains, explain the concrete condition still needed. For a deliberately paused Goal, wait for the user's request to continue.",
-      "Use create when the user explicitly asks to start a new Goal or reset its timer. It clears any existing Goal, including its elapsed time, before starting a new one.",
+      "Use create to start a new Goal when tracking is needed. If a Goal already exists, use create only when the user explicitly requests a new Goal or timer reset. It clears the existing Goal and its elapsed time.",
       "Use set to rewrite the current objective, including a blocked Goal, or set an objective if none exists. Both set and append preserve elapsed time and activate the Goal, so defer an edit that would reactivate a Goal that should stay paused or blocked.",
       goalMaintenance,
       progressInstructions,
-      handoffInstructions,
+      codexHandoffInstructions,
       "Use pause or clear only when the user explicitly asks. Report success only after the tool confirms the saved state.",
     ].join(" "),
     input: z.object({
@@ -629,6 +739,7 @@ export default function contribute(server: PluginServerContext) {
           progress: goalProgress,
         }),
         z.object({ kind: z.literal("read") }),
+        z.object({ kind: z.literal("handoff") }),
         z.object({ kind: z.enum(["pause", "resume", "clear"]) }),
       ]),
     }),
@@ -759,9 +870,9 @@ export default function contribute(server: PluginServerContext) {
   server.handle(readGoal, ({ agentId, provider = "codex" }, { paseo }) =>
     goalResult(() => readWithHandoff(paseo, agentId, provider, lifetime.signal)),
   );
-  server.handle(changeGoal, ({ agentId, provider = "codex", threadId, expected, action }, { paseo }) =>
+  server.handle(changeGoal, ({ agentId, provider = "codex", threadId, expected, handoff, action }, { paseo }) =>
     goalResult(() => applyGoalEdit(
-      paseo, agentId, action, lifetime.signal, { threadId, expected }, provider,
+      paseo, agentId, action, lifetime.signal, { threadId, expected, handoff }, provider,
     )),
   );
   const removeOpenHook = server.addHook("agent.open.before", async ({ request }, context) => {

@@ -19,7 +19,7 @@ const { default: contribute } = loadTypeScript(new URL("../index.server.ts", imp
     "./shared/goal": goal,
     "./shared/shortcuts": shortcuts,
     "./server/opencode": opencode,
-    "./server/claude": {},
+    "./server/claude": {}, "./server/codex-handoff": {},
     "./server/store": {},
     "./server/antigravity": antigravity, "./server/plugin-goal": pluginGoal,
   },
