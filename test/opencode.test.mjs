@@ -7,6 +7,9 @@ const shortcuts = loadTypeScript(new URL("../shared/shortcuts.ts", import.meta.u
 const antigravity = loadTypeScript(new URL("../server/antigravity.ts", import.meta.url), {
   modules: { "../shared/goal": goal },
 });
+const timer = loadTypeScript(new URL("../server/timer.ts", import.meta.url), {
+  modules: { "../shared/goal": goal },
+});
 const pluginGoal = loadTypeScript(new URL("../server/plugin-goal.ts", import.meta.url), {
   modules: { "../shared/goal": goal },
 });
@@ -21,7 +24,7 @@ const { default: contribute } = loadTypeScript(new URL("../index.server.ts", imp
     "./server/opencode": opencode,
     "./server/claude": {}, "./server/codex-handoff": {},
     "./server/store": {},
-    "./server/antigravity": antigravity, "./server/plugin-goal": pluginGoal,
+    "./server/antigravity": antigravity, "./server/plugin-goal": pluginGoal, "./server/timer": timer,
   },
 });
 
@@ -83,7 +86,7 @@ test("OpenCode goal commands use the connected native session and guard stale ch
   const empty = await read();
   assert.equal(empty.goal, null);
   const created = await change(empty, { kind: "set", objective: "First goal" });
-  assert.deepEqual(created.goal, { id: "goal-1", objective: "First goal", status: "active", rounds: 0, seconds: null });
+  assert.deepEqual(created.goal, { id: "goal-1", objective: "First goal", status: "active", rounds: 0, seconds: 0 });
   const paused = await change(created, { kind: "pause" });
   assert.equal(paused.goal.id, created.goal.id);
   assert.equal(paused.goal.reason, "Paused by the user");

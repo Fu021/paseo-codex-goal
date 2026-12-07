@@ -2,17 +2,17 @@
 
 [简体中文](README.zh-CN.md)
 
-Codex Goal displays the current goal's elapsed time beside the composer in Codex sessions. Open the button to view its status and full objective, create or edit a goal, pause, resume, or clear it.
+Codex Goal displays the current goal's elapsed time beside the composer. Open the button to view its status and full objective, create or edit a goal, pause, resume, or clear it.
 
 The interface follows Paseo's language setting, with Simplified Chinese available and English as the fallback. The Goal button uses eight distinct icons, including when no goal is set or the goal could not be read. The same status colors appear in the desktop popover and mobile sheet. Once a blocker is resolved, you can resume from the Goal panel.
 
-Elapsed time is based on the seconds recorded by Codex. While a goal is active and the session is running, the interface estimates the time since the last recorded update and reconciles it when Codex writes a new total. Pausing stops further goal progress, though the current turn may continue. Editing uses the native `/goal <objective>` command and attempts to activate the goal.
+Every provider uses the same timer. It counts while the goal is active and the agent is running a turn, stops while paused or between turns, and continues from the saved total after a resume. Editing or appending keeps the time, and starting a new goal resets it. Codex goals use the seconds recorded by Codex, and the interface estimates the current turn until Codex writes a new total. Other providers are timed by the plugin on the Paseo host.
 
 ## Provider support
 
-- **Codex** uses the session's native `/goal` command and reads its elapsed time. In Paseo 0.19, switching back to Codex starts a new native session. The earlier goal and its elapsed time stay with the original Codex session.
+- **Codex** uses the session's native `/goal` command and reads its elapsed time. In Paseo 0.19, switching back to Codex starts a new native session, so bring the goal over to continue it there.
 - **Claude Code** reads the native `/goal` state from the current session's transcript. The panel can create, replace, pause, resume, or clear a goal. Pausing interrupts the current goal turn if needed, clears the native run, and saves the objective in Paseo. Resuming restarts that objective as a new native goal in the same Claude conversation. The panel requires a compatible `/goal` command and local transcript. Claude Code configurations using `CLAUDE_CONFIG_DIR` can set it in the daemon or provider environment.
-- **OpenCode** supports creating, replacing, pausing, resuming, and clearing native goals in the panel when Paseo connects to an explicitly configured OpenCode server. Tested with Paseo 0.19.1 and OpenCode 2.4.4. Set `PASEO_OPENCODE_SERVER_URL` and, if needed, `PASEO_OPENCODE_SERVER_PASSWORD` in the OpenCode provider environment. The panel shows native rounds and the reason for a pause when OpenCode provides one. Replacing a goal starts a new goal with a fresh round count. Resuming starts a fresh round budget for the same goal.
+- **OpenCode** supports creating, replacing, pausing, resuming, and clearing native goals in the panel when Paseo connects to an explicitly configured OpenCode server. Tested with Paseo 0.19.1 and OpenCode 2.4.4. Set `PASEO_OPENCODE_SERVER_URL` and, if needed, `PASEO_OPENCODE_SERVER_PASSWORD` in the OpenCode provider environment. The panel also shows native rounds and the reason for a pause when OpenCode provides one. Replacing a goal starts a new goal with a fresh round count and timer. Resuming starts a fresh round budget for the same goal.
 - **Antigravity** reads the native `/goal` run from the Paseo session timeline. The panel can start, replace, pause, resume, or clear a goal. Pause stops the running goal turn and saves the objective. Resume starts a new native run with that objective in the same conversation.
 - **Other providers**, including OpenCode without a configured server, use a goal stored on the Paseo host and labeled **Paseo plugin goal**. The panel can set, edit, pause, resume, or clear the saved goal. These actions change its tracking status. The agent continues to follow its own execution controls.
 
@@ -42,7 +42,7 @@ The panel shows the current task when Codex reports one. If the goal is blocked,
 
 ## Bring a goal across providers
 
-When you switch providers in the same Paseo conversation and the destination session has no goal, the editor fills in the last unfinished objective. When switching from Claude Code or Antigravity to Codex, choose **Bring goal over** to preserve the goal state. In Codex chat, ask to bring the goal over and the Goal Manager can apply the same handoff. Elapsed time, rounds, and notes belong to the original session.
+When you switch providers in the same Paseo conversation and the destination session has no goal, the editor fills in the last unfinished objective. When switching from Claude Code or Antigravity to Codex, choose **Bring goal over** to preserve the goal state. In Codex chat, ask to bring the goal over and the Goal Manager can apply the same handoff. Adopting the same objective in any provider, or bringing it over to Codex, keeps its elapsed time. OpenCode rounds and progress notes stay with the original session.
 
 ## Keyboard shortcuts
 

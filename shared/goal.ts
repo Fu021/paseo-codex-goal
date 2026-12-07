@@ -20,6 +20,7 @@ export const goalHandoff = z.object({
   threadId: z.string(),
   objective: z.string(),
   status: goalIdentity.shape.status.exclude(["complete"]).optional(),
+  seconds: z.number().int().nonnegative().optional(),
 });
 
 export function supportsCodexHandoff(provider: string | undefined) {

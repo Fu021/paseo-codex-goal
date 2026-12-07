@@ -17,6 +17,9 @@ const opencode = loadTypeScript(new URL("../server/opencode.ts", import.meta.url
 const antigravity = loadTypeScript(new URL("../server/antigravity.ts", import.meta.url), {
   modules: { "../shared/goal": goal },
 });
+const timer = loadTypeScript(new URL("../server/timer.ts", import.meta.url), {
+  modules: { "../shared/goal": goal },
+});
 const pluginGoal = loadTypeScript(new URL("../server/plugin-goal.ts", import.meta.url), {
   modules: { "../shared/goal": goal },
 });
@@ -24,7 +27,7 @@ const { default: contribute } = loadTypeScript(new URL("../index.server.ts", imp
   modules: {
     "./shared/goal": goal, "./shared/shortcuts": shortcuts, "./server/store": store,
     "./server/opencode": opencode, "./server/claude": {}, "./server/codex-handoff": {},
-    "./server/antigravity": antigravity, "./server/plugin-goal": pluginGoal,
+    "./server/antigravity": antigravity, "./server/plugin-goal": pluginGoal, "./server/timer": timer,
   },
 });
 

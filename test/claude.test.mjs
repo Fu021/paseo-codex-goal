@@ -19,6 +19,9 @@ const shortcuts = loadTypeScript(new URL("../shared/shortcuts.ts", import.meta.u
 const antigravity = loadTypeScript(new URL("../server/antigravity.ts", import.meta.url), {
   modules: { "../shared/goal": goal },
 });
+const timer = loadTypeScript(new URL("../server/timer.ts", import.meta.url), {
+  modules: { "../shared/goal": goal },
+});
 const pluginGoal = loadTypeScript(new URL("../server/plugin-goal.ts", import.meta.url), {
   modules: { "../shared/goal": goal },
 });
@@ -27,7 +30,7 @@ const { default: contribute } = loadTypeScript(new URL("../index.server.ts", imp
   modules: {
     "./shared/goal": goal, "./shared/shortcuts": shortcuts, "./server/store": store,
     "./server/opencode": {}, "./server/claude": claude,
-    "./server/antigravity": antigravity, "./server/plugin-goal": pluginGoal,
+    "./server/antigravity": antigravity, "./server/plugin-goal": pluginGoal, "./server/timer": timer,
     "./server/codex-handoff": { createStoppedCodexGoal: (...args) => createStoppedCodexGoal(...args) },
   },
 });
@@ -164,7 +167,7 @@ test("Claude commands require session capability, protect against stale changes,
 
   const empty = await read();
   assert.equal(empty.goal, null);
-  assert.deepEqual(empty.handoff, handoff);
+  assert.deepEqual(empty.handoff, { ...handoff, seconds: 42 });
   const { tools: [tool], appendSystemPrompt: [instructions] } = await hooks.get("agent.open.before")({
     request: { provider: "claude", purpose: "interactive", background: false, tools: [] },
   });
@@ -185,12 +188,12 @@ test("Claude commands require session capability, protect against stale changes,
     assert.fail("Claude Goal request did not settle");
   };
   assert.deepEqual(await invoke({ kind: "read" }), {
-    structuredContent: { goal: null, progress: null, handoff },
+    structuredContent: { goal: null, progress: null, handoff: { ...handoff, seconds: 42 } },
   });
   assert.deepEqual(sent, []);
   const active = await change(empty, { kind: "set", objective: handoff.objective });
   assert.equal(active.goal.objective, handoff.objective);
-  assert.equal(active.goal.seconds, null);
+  assert.equal(active.goal.seconds, 42);
   assert.notEqual(active.goal.id, sourceGoal.id);
   assert.equal(active.handoff, undefined);
   assert.deepEqual(agent.metadata["codex-goal.handoff"], {
@@ -323,7 +326,7 @@ test("Claude commands require session capability, protect against stale changes,
   agent.runtimeInfo = { sessionId: "fresh-codex-thread" };
   const destination = await read("codex");
   assert.equal(destination.goal, null);
-  assert.deepEqual(destination.handoff, { ...legacyHandoff, status: "paused" });
+  assert.deepEqual(destination.handoff, { ...legacyHandoff, status: "paused", seconds: 0 });
   const adoptFromPanel = (handoff) => handlers.get(goal.changeGoal.name)({
     agentId: agent.id, provider: "codex", threadId: destination.threadId, expected: null,
     handoff, action: { kind: "set", objective: handoff.objective },

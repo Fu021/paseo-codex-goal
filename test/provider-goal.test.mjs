@@ -8,13 +8,16 @@ const shortcuts = loadTypeScript(new URL("../shared/shortcuts.ts", import.meta.u
 const antigravity = loadTypeScript(new URL("../server/antigravity.ts", import.meta.url), {
   modules: { "../shared/goal": goal },
 });
+const timer = loadTypeScript(new URL("../server/timer.ts", import.meta.url), {
+  modules: { "../shared/goal": goal },
+});
 const pluginGoal = loadTypeScript(new URL("../server/plugin-goal.ts", import.meta.url), {
   modules: { "../shared/goal": goal },
 });
 const { default: contribute } = loadTypeScript(new URL("../index.server.ts", import.meta.url), {
   modules: {
     "./shared/goal": goal, "./shared/shortcuts": shortcuts,
-    "./server/antigravity": antigravity, "./server/plugin-goal": pluginGoal,
+    "./server/antigravity": antigravity, "./server/plugin-goal": pluginGoal, "./server/timer": timer,
     "./server/claude": {}, "./server/opencode": {}, "./server/codex-handoff": {},
     "./server/store": { sqliteHome: async () => "", readNativeGoal: async () => null },
   },
@@ -96,7 +99,7 @@ function setup(context, provider) {
     }
     assert.fail("Antigravity Goal request did not settle");
   };
-  return { agent, entries, sent, handle, paseo, open, read, change, invoke, invokeRaw,
+  return { agent, entries, sent, handle, paseo, hooks, open, read, change, invoke, invokeRaw,
     setFinishImmediately(value) { finishImmediately = value; },
     setSegment(value) { segment = value; }, setPageError(value) { pageError = value; } };
 }
@@ -112,7 +115,7 @@ test("plugin goals are isolated by provider and session, persist, and guard conc
   const created = (await env.invoke({ kind: "create", objective: "First task" })).structuredContent;
   assert.equal(created.source, "plugin");
   assert.equal(created.goal.objective, "First task");
-  assert.equal(created.goal.seconds, null);
+  assert.equal(created.goal.seconds, 0);
   const edited = (await env.invoke({ kind: "append", objective: "Second task" })).structuredContent;
   assert.equal(edited.goal.id, created.goal.id);
   assert.equal(edited.goal.objective, "First task\n\nSecond task");
@@ -237,7 +240,7 @@ test("Codex handoff checks the source Antigravity command and saved pause", asyn
   env.setSegment(env.entries.length + 1);
   const preview = await env.read();
   assert.deepEqual(preview.handoff, {
-    provider: "antigravity", threadId: "session-a", objective: paused.goal.objective, status: "paused",
+    provider: "antigravity", threadId: "session-a", objective: paused.goal.objective, status: "paused", seconds: 0,
   });
   const stored = env.agent.metadata["codex-goal.handoff"];
   delete env.agent.metadata[antigravity.antigravityControlKey(stored.threadId)];
@@ -252,4 +255,53 @@ test("Codex handoff checks the source Antigravity command and saved pause", asyn
     item: { type: "assistant_message", text: "Verified. <!-- GOAL_COMPLETE -->" },
   });
   assert.equal((await env.read()).handoff, undefined);
+});
+
+test("plugin Goals count turn time, freeze while paused, and keep it after a provider switch", async (context) => {
+  const env = setup(context, "copilot");
+  let now = Date.parse("2026-01-01T12:00:00Z");
+  context.mock.method(Date, "now", () => now);
+  const turn = async (seconds) => {
+    await env.hooks.get("agent.turn.before")({ agent: env.agent, turnId: "turn" }, { paseo: env.paseo, signal });
+    env.agent.status = "running";
+    env.agent.activeTurn = { turnId: "turn", startedAt: new Date(now).toISOString() };
+    now += seconds * 1000;
+    const live = await env.read();
+    env.agent.status = "idle";
+    delete env.agent.activeTurn;
+    await env.hooks.get("agent.turn.after")({
+      agent: env.agent, turnId: "turn", outcome: { kind: "completed" },
+    }, { paseo: env.paseo, signal });
+    return live;
+  };
+
+  const created = (await env.invoke({ kind: "create", objective: "Ship it" })).structuredContent;
+  assert.equal(created.goal.seconds, 0);
+  assert.equal((await turn(30)).liveSeconds, 30);
+  now += 600_000;
+  const idle = await env.read();
+  assert.equal(idle.goal.seconds, 30);
+  assert.equal(idle.liveSeconds, null);
+
+  const paused = await env.change(idle, { kind: "pause" });
+  assert.equal(paused.goal.status, "paused");
+  assert.equal((await turn(40)).liveSeconds, null);
+  assert.equal((await env.read()).goal.seconds, 30);
+  const resumed = await env.change(await env.read(), { kind: "resume" });
+  assert.equal(resumed.goal.seconds, 30);
+  assert.equal((await turn(15)).liveSeconds, 45);
+
+  env.agent.provider = "pi";
+  env.agent.runtimeInfo.sessionId = "pi-session";
+  const switched = await env.read();
+  assert.equal(switched.goal, null);
+  assert.deepEqual(switched.handoff, {
+    provider: "copilot", threadId: "session-a", objective: "Ship it", status: "active", seconds: 45,
+  });
+  await turn(20);
+  const adopted = (await env.invoke({ kind: "create", objective: "Ship it" })).structuredContent;
+  assert.equal(adopted.goal.seconds, 45);
+  assert.equal((await turn(5)).liveSeconds, 50);
+  const fresh = (await env.invoke({ kind: "create", objective: "Ship it" })).structuredContent;
+  assert.equal(fresh.goal.seconds, 0);
 });

@@ -386,6 +386,8 @@ function GoalControls({
               {codexHandoff?.status ? t("goalFromStatus", {
                 provider: goalProviderName(codexHandoff.provider), status: t(`status.${codexHandoff.status}`),
               }) : t("goalFrom", { provider: goalProviderName(displayedHandoff.provider) })}
+              {displayedHandoff.seconds !== undefined &&
+                ` · ${t("elapsed", { time: formatDuration(displayedHandoff.seconds) }).replace(/ /g, " ")}`}
             </Text>
           )}
           <View>
@@ -689,7 +691,10 @@ function GoalTime({
   if (seconds === undefined && rounds === undefined) return null;
   return (
     <Text style={[styles.statusLabel, { color: theme.colors.foregroundMuted, fontVariant: ["tabular-nums"] }]}>
-      {seconds === undefined ? t("rounds", { count: rounds ?? 0 }) : t("elapsed", { time: formatDuration(seconds) })}
+      {[
+        seconds === undefined ? undefined : t("elapsed", { time: formatDuration(seconds) }),
+        rounds === undefined ? undefined : t("rounds", { count: rounds }),
+      ].filter(Boolean).join(" · ")}
     </Text>
   );
 }

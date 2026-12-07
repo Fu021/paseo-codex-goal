@@ -14,6 +14,9 @@ import { createStoppedCodexGoal } from "./server/codex-handoff";
 import { openCodeConnection, readOpenCodeGoal, sendOpenCodeGoal } from "./server/opencode";
 import { editPluginGoal, readPluginGoal, writePluginGoal } from "./server/plugin-goal";
 import { readNativeGoal, sqliteHome } from "./server/store";
+import {
+  applyTimer, commitTurn, readTimer, sameTimer, syncTimer, timerMetadataKey, type GoalTimer, type TimerIntent,
+} from "./server/timer";
 
 type Paseo = PluginHandlerContext["paseo"];
 type InspectedGoal = AntigravityGoal & { claudeClearedObjective?: string };
@@ -316,6 +319,11 @@ async function applyClaudeAction(
 
 export default function contribute(server: PluginServerContext) {
   const pending = new Set<string>();
+  const turnStarts = new Map<string, number>();
+  const editing = (agentId: string) => {
+    const request = nativeRequests.get(agentId);
+    return pending.has(agentId) || Boolean(request && !request.error);
+  };
   const nativeRequests = new Map<string, NativeRequest>();
   const lifetime = new AbortController();
 
@@ -353,19 +361,56 @@ export default function contribute(server: PluginServerContext) {
     if (goal && goal.status !== "complete") return { ...previous, objective: goal.objective, status: goal.status };
   }
 
+  // A turn counts until its end hook commits it, so a pause confirmed after an interrupted turn keeps that time.
+  function turnStart(agent: Awaited<ReturnType<typeof readAgent>>) {
+    const started = agent.status === "running" ? Date.parse(agent.activeTurn?.startedAt ?? "") : NaN;
+    return Number.isFinite(started) ? started : turnStarts.get(agent.id) ?? null;
+  }
+
+  async function saveTimer(
+    paseo: Paseo, agent: Awaited<ReturnType<typeof readAgent>>, provider: GoalProvider, snapshot: GoalSnapshot,
+    intent: TimerIntent, turnStartedAt: number | null, extra: { turnEnded?: boolean; previousGoalId?: string } = {},
+  ) {
+    const timer = readTimer(agent.metadata);
+    // While an edit is in flight, its result decides which Goal the time follows.
+    const next = intent === "observe" && editing(agent.id)
+      ? extra.turnEnded ? commitTurn(timer, provider, snapshot.threadId, turnStartedAt, Date.now()) : timer
+      : syncTimer({ timer, snapshot, provider, intent, turnStartedAt, now: Date.now(), ...extra });
+    return writeTimer(paseo, agent.id, timer, next);
+  }
+
+  async function writeTimer(paseo: Paseo, agentId: string, timer: GoalTimer | null, next: GoalTimer | null) {
+    if (!sameTimer(timer, next)) {
+      try {
+        await paseo.agents.ref(agentId).setMetadata({ [timerMetadataKey]: next });
+      } catch (error) {
+        console.warn("Could not save the Goal timer", error instanceof Error ? error.name : "UnknownError");
+      }
+    }
+    return next;
+  }
+
   async function rememberGoal(
     paseo: Paseo, agentId: string, provider: GoalProvider, { claudeClearedObjective, commandId, ...snapshot }: InspectedGoal,
-  ) {
+    intent: TimerIntent = "observe", previousGoalId?: string, editTurnStartedAt: number | null = null,
+  ): Promise<GoalSnapshot> {
     const agent = await readAgent(paseo, agentId, provider);
     const threadId = agent.runtimeInfo?.sessionId ?? agent.persistence?.sessionId ?? null;
     if (snapshot.threadId !== threadId) throw new GoalError("sessionChanged");
+    // An edit that stops the turn still counts that turn up to the change.
+    const turnStartedAt = turnStart(agent) ?? editTurnStartedAt;
+    const timer = snapshot.unconfirmed && intent === "observe" ? readTimer(agent.metadata) :
+      await saveTimer(paseo, agent, provider, snapshot, intent, turnStartedAt, { previousGoalId });
+    const timed = applyTimer(snapshot, timer, turnStartedAt, Date.now());
     const previous = storedHandoff.safeParse(agent.metadata?.[handoffMetadataKey]).data;
     const { goal } = snapshot;
     if (!goal && previous && (previous.provider !== provider || previous.threadId !== threadId)) {
       const handoff = await getHandoff(paseo, agent, provider, threadId, lifetime.signal);
-      return handoff ? { ...snapshot, handoff } : snapshot;
+      if (!handoff) return timed;
+      const seconds = timer && timer.objective === handoff.objective ? timer.seconds : undefined;
+      return { ...timed, handoff: seconds === undefined ? handoff : { ...handoff, seconds } };
     }
-    if (!threadId || (provider === "claude" && !goal && claudeClearedObjective === undefined)) return snapshot;
+    if (!threadId || (provider === "claude" && !goal && claudeClearedObjective === undefined)) return timed;
     const current = goal && goal.status !== "complete" ? {
       provider, threadId, objective: goal.objective, status: goal.status, ...(commandId ? { commandId } : {}),
     } : null;
@@ -380,7 +425,7 @@ export default function contribute(server: PluginServerContext) {
         console.warn("Could not save the Goal handoff", error instanceof Error ? error.name : "UnknownError");
       }
     }
-    return snapshot;
+    return timed;
   }
 
   async function readWithHandoff(paseo: Paseo, agentId: string, provider: GoalProvider, signal: AbortSignal) {
@@ -461,20 +506,24 @@ export default function contribute(server: PluginServerContext) {
     if (currentRequest && !currentRequest.error && currentRequest !== request) throw new GoalError("busy");
     if (!request) nativeRequests.delete(agentId);
     return withPendingEdit(agentId, signal, async () => {
-      if (provider === "codex" || provider === "claude") {
-        await readAgent(paseo, agentId, provider);
-        await checkGoalCommand(paseo, agentId, provider);
-      }
+      const editTurnStartedAt = turnStart(await readAgent(paseo, agentId, provider));
+      if (provider === "codex" || provider === "claude") await checkGoalCommand(paseo, agentId, provider);
       const before = await inspectGoal(paseo, agentId, provider, signal, provider === "antigravity");
       if (request && before.threadId !== request.threadId) throw new GoalError("sessionChanged");
       if (base && !matchesExpectedGoal(before, base.threadId, base.expected)) throw new GoalError("goalChanged");
+      const handoff = edit.kind === "handoff" ||
+        (edit.kind === "set" && provider === "codex" && supportsCodexHandoff(base?.handoff?.provider));
+      const intent: TimerIntent = handoff ? "handoff" : edit.kind === "create" || edit.kind === "clear" ? edit.kind : "carry";
+      const remember = (after: InspectedGoal) => rememberGoal(
+        paseo, agentId, provider, after, intent, before.goal?.id, editTurnStartedAt,
+      );
 
-      if (edit.kind === "handoff" || (edit.kind === "set" && provider === "codex" && supportsCodexHandoff(base?.handoff?.provider))) {
+      if (handoff) {
         if (provider !== "codex") throw new GoalError("unsupported");
         const after = await adoptGoal(
           paseo, agentId, before, signal, base?.handoff, edit.kind === "set" ? edit.objective : undefined,
         );
-        return rememberGoal(paseo, agentId, provider, after);
+        return remember(after);
       }
 
       if (before.source === "plugin") {
@@ -482,12 +531,12 @@ export default function contribute(server: PluginServerContext) {
         const after = await writePluginGoal(
           paseo.agents.ref(agentId), provider, before, editPluginGoal(before, edit), signal,
         );
-        return rememberGoal(paseo, agentId, provider, after);
+        return remember(after);
       }
 
       if (provider === "antigravity") {
         const after = await applyAntigravityAction(paseo, agentId, edit, before, signal, request);
-        return rememberGoal(paseo, agentId, provider, after);
+        return remember(after);
       }
 
       if (provider === "claude") {
@@ -498,7 +547,7 @@ export default function contribute(server: PluginServerContext) {
         if (agent.status === "running" && !turnId) throw new GoalError("claudeTurnActive");
         const after = await applyClaudeAction(paseo, agentId, action, before, signal,
           turnId ? { turnId, confirmationSignal: lifetime.signal } : undefined);
-        return rememberGoal(paseo, agentId, provider, after);
+        return remember(after);
       }
 
       if (provider === "opencode") {
@@ -506,13 +555,13 @@ export default function contribute(server: PluginServerContext) {
         if (edit.kind === "append") throw new GoalError("unsupported");
         const action = edit.kind === "create" ? { kind: "set" as const, objective: edit.objective } : edit;
         if (action.kind !== "set" && !before.goal) throw new GoalError("noGoal");
-        return rememberGoal(paseo, agentId, provider, await applyOpenCodeEdit(paseo, agentId, action, before, signal));
+        return remember(await applyOpenCodeEdit(paseo, agentId, action, before, signal));
       }
 
       if (edit.kind === "create") {
         const action = { kind: "set", objective: edit.objective } as const;
         if (!before.goal) {
-          return rememberGoal(paseo, agentId, provider, await sendGoalCommand(paseo, agentId, action, before, signal));
+          return remember(await sendGoalCommand(paseo, agentId, action, before, signal));
         }
 
         signal.throwIfAborted();
@@ -521,7 +570,7 @@ export default function contribute(server: PluginServerContext) {
         if (current.threadId !== cleared.threadId) throw new GoalError("sessionChanged");
         if (current.goal) throw new GoalError("goalChanged");
         if (before.progress) await clearProgress(paseo, agentId);
-        return rememberGoal(paseo, agentId, provider, await sendGoalCommand(
+        return remember(await sendGoalCommand(
           paseo, agentId, action, current, lifetime.signal, before.goal.id,
         ));
       }
@@ -542,7 +591,7 @@ export default function contribute(server: PluginServerContext) {
       const endedProgress = before.progress && (!after.goal ||
         (before.progress.kind === "blocked" && after.goal.status === "active"));
       const clearedProgress = (replacedTask || endedProgress) && await clearProgress(paseo, agentId);
-      return rememberGoal(paseo, agentId, provider, clearedProgress ? { ...after, progress: null } : after);
+      return remember(clearedProgress ? { ...after, progress: null } : after);
     });
   }
 
@@ -687,7 +736,7 @@ export default function contribute(server: PluginServerContext) {
         console.warn("Could not write Codex Goal progress", error instanceof Error ? error.name : "UnknownError");
         throw new GoalError("progressWrite");
       }
-      return { ...before, progress };
+      return rememberGoal(paseo, agentId, "codex", { ...before, progress });
     });
   }
 
@@ -853,7 +902,9 @@ export default function contribute(server: PluginServerContext) {
             next = editPluginGoal(before, action);
           }
           const after = await writePluginGoal(paseo.agents.ref(agent.id), agent.provider, before, next, editSignal);
-          return rememberGoal(paseo, agent.id, agent.provider, after);
+          const intent: TimerIntent = action.kind === "progress" ? "observe" :
+            action.kind === "create" || action.kind === "clear" ? action.kind : "carry";
+          return rememberGoal(paseo, agent.id, agent.provider, after, intent, before.goal?.id);
         });
       }, "Paseo plugin Goal");
     },
@@ -888,9 +939,35 @@ export default function contribute(server: PluginServerContext) {
       tools: [...request.tools, contribution.tool],
     };
   });
+  const removeTurnStart = server.addHook("agent.turn.before", async ({ agent }) => {
+    turnStarts.set(agent.id, Date.now());
+  });
+  const removeTurnEnd = server.addHook("agent.turn.after", async ({ agent: { id, provider, metadata } }, { paseo }) => {
+    const startedAt = turnStarts.get(id) ?? null;
+    turnStarts.delete(id);
+    if (!readTimer(metadata)) return;
+    try {
+      const snapshot = await inspectGoal(paseo, id, provider, lifetime.signal, false);
+      const agent = await readAgent(paseo, id, provider);
+      if ((agent.runtimeInfo?.sessionId ?? agent.persistence?.sessionId ?? null) !== snapshot.threadId) return;
+      if (snapshot.unconfirmed) return;
+      await saveTimer(paseo, agent, provider, snapshot, "observe", startedAt, { turnEnded: true });
+    } catch (error) {
+      if (!(error instanceof GoalError)) {
+        console.warn("Could not update the Goal timer", error instanceof Error ? error.name : "UnknownError");
+      }
+    }
+  });
+  const removeClose = server.addHook("agent.close.after", async ({ agent }) => {
+    turnStarts.delete(agent.id);
+  });
   return () => {
     lifetime.abort();
     nativeRequests.clear();
+    turnStarts.clear();
     removeOpenHook();
+    removeTurnStart();
+    removeTurnEnd();
+    removeClose();
   };
 }
