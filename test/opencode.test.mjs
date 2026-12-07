@@ -4,6 +4,12 @@ import { loadTypeScript } from "./load-typescript.mjs";
 
 const goal = loadTypeScript(new URL("../shared/goal.ts", import.meta.url));
 const shortcuts = loadTypeScript(new URL("../shared/shortcuts.ts", import.meta.url));
+const antigravity = loadTypeScript(new URL("../server/antigravity.ts", import.meta.url), {
+  modules: { "../shared/goal": goal },
+});
+const pluginGoal = loadTypeScript(new URL("../server/plugin-goal.ts", import.meta.url), {
+  modules: { "../shared/goal": goal },
+});
 const opencode = loadTypeScript(new URL("../server/opencode.ts", import.meta.url), {
   modules: { "../shared/goal": goal },
   globals: { fetch: (...args) => globalThis.fetch(...args) },
@@ -15,6 +21,7 @@ const { default: contribute } = loadTypeScript(new URL("../index.server.ts", imp
     "./server/opencode": opencode,
     "./server/claude": {},
     "./server/store": {},
+    "./server/antigravity": antigravity, "./server/plugin-goal": pluginGoal,
   },
 });
 
@@ -91,9 +98,10 @@ test("OpenCode goal commands use the connected native session and guard stale ch
   assert.deepEqual(commands, ['"First goal"', "pause", "resume", '"Replacement"', "clear"]);
 
   const request = { provider: "opencode", purpose: "interactive", background: false, tools: [] };
-  assert.equal(await openSession({ request }, { paseo: {
+  const fallback = await openSession({ request }, { paseo: {
     config: { get: async () => ({ config: { providers: { opencode: { env: { PASEO_OPENCODE_SERVER_URL: "" } } } } }) },
-  } }), undefined);
+  } });
+  assert.match(fallback.tools[0].description, /Paseo plugin Goal/);
   const { tools: [tool], appendSystemPrompt: [instructions] } = await openSession({ request }, { paseo });
   assert.equal(tool.name, "goal_manager");
   assert.doesNotMatch(`${tool.description} ${instructions}`, /Codex|update_goal/);

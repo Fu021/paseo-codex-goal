@@ -9,7 +9,6 @@ const clientEntry = require.resolve("@getpaseo/client");
 const { OwnedSubscriptions } = createRequire(clientEntry)("./connection/owned.js");
 const primary = { id: "primary", provider: "codex", workspaceId: "workspace" };
 const secondary = { ...primary, id: "secondary" };
-const GoalUnsupportedNotice = () => null;
 const GoalPopover = () => null;
 const goal = loadTypeScript(new URL("../shared/goal.ts", import.meta.url));
 
@@ -24,7 +23,7 @@ function startPlugin(context, responses) {
   const { default: contribute } = loadTypeScript(new URL("../index.client.tsx", import.meta.url), {
     modules: {
       "@getpaseo/plugin/client": {},
-      "./client/goal": { createGoalIcon: () => () => null, GoalUnsupportedNotice, GoalPopover },
+      "./client/goal": { createGoalIcon: () => () => null, GoalPopover },
       "./client/messages": { messages: { message: (key, options) => ({ key, ...options }) } },
       "./client/shortcuts": { ShortcutSettings: () => null },
       "./shared/goal": goal,
@@ -132,7 +131,7 @@ test("reconciles pills on reconnect and clears pending retries on teardown", asy
   assert.equal(plugin.pills.size, 0);
 });
 
-test("shows the unsupported provider after a switch and restores the Codex pill when switching back", async (context) => {
+test("shows the Goal pill across provider switches", async (context) => {
   const plugin = startPlugin(context, [[primary]]);
   await setImmediate();
   assert.equal(plugin.pills.get(primary.id).label, "Goal");
@@ -148,11 +147,9 @@ test("shows the unsupported provider after a switch and restores the Codex pill 
   assert.equal(claude.behavior.Content({}).props.provider, "claude");
 
   plugin.send({ ...primary, provider: "copilot" }, "upsert");
-  const notice = plugin.pills.get(primary.id);
-  assert.deepEqual(notice.label, { key: "pillUnsupportedProvider", provider: "Copilot" });
-  const content = notice.behavior.Content({});
-  assert.equal(content.type, GoalUnsupportedNotice);
-  assert.equal(content.props.provider, "GitHub Copilot");
+  const copilot = plugin.pills.get(primary.id);
+  assert.equal(copilot.label, "Goal");
+  assert.equal(copilot.behavior.Content({}).props.provider, "copilot");
 
   plugin.send(primary, "upsert");
   assert.equal(plugin.pills.get(primary.id).label, "Goal");

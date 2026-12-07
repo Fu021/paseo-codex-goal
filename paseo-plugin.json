@@ -1,13 +1,13 @@
 {
   "id": "codex-goal",
   "name": "Codex Goal",
-  "description": "Native Codex, Claude Code, and OpenCode goals in Paseo, with a Goal panel and Goal Manager MCP tool.",
+  "description": "Track native and plugin goals in Paseo with the Goal panel and Goal Manager MCP tool.",
   "icon": "assets/icon.png",
   "media": ["assets/market.png", "assets/desktop.png", "assets/mobile.png"],
   "translations": {
     "zh-CN": {
       "name": "Codex Goal",
-      "description": "在 Paseo 查看和管理 Codex、Claude Code 和 OpenCode 的原生目标，提供 Goal 面板和 Goal Manager MCP 工具。"
+      "description": "用 Goal 面板和 Goal Manager MCP 工具在 Paseo 中跟踪原生目标和插件目标。"
     }
   },
   "requirements": {

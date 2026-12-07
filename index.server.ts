@@ -1,4 +1,5 @@
 import { defineAgentTool, type PluginHandlerContext, type PluginServerContext } from "@getpaseo/plugin/server";
+import { randomUUID } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
 import { z } from "zod";
 import {
@@ -7,24 +8,18 @@ import {
   type GoalAction, type GoalProgress, type GoalProvider, type GoalSnapshot,
 } from "./shared/goal";
 import { shortcutSettings } from "./shared/shortcuts";
-import { readClaudeGoal } from "./server/claude";
+import { antigravityControlKey, readAntigravityGoal, type AntigravityGoal } from "./server/antigravity";
+import { claudePausedGoal, claudePauseKey, readClaudeGoal } from "./server/claude";
 import { openCodeConnection, readOpenCodeGoal, sendOpenCodeGoal } from "./server/opencode";
+import { editPluginGoal, readPluginGoal, writePluginGoal } from "./server/plugin-goal";
 import { readNativeGoal, sqliteHome } from "./server/store";
 
 type Paseo = PluginHandlerContext["paseo"];
-type InspectedGoal = GoalSnapshot & { claudeClearedObjective?: string };
+type InspectedGoal = AntigravityGoal & { claudeClearedObjective?: string };
 type GoalChangeBase = Pick<z.output<typeof changeGoal.input>, "threadId" | "expected">;
 type GoalEdit = GoalAction | { kind: "create"; objective: string } | { kind: "append"; objective: string };
-type ClaudeEdit = Extract<GoalEdit, { kind: "create" | "append" | "set" }> | { kind: "clear" };
-type ClaudeChange = {
-  threadId: string;
-  turnId: string;
-  delivery: AbortController;
-  before: GoalSnapshot;
-  action: Extract<GoalAction, { kind: "set" }> | { kind: "clear" };
-  state: "queued" | "applying" | "applied" | "failed";
-  error?: string;
-};
+type Interrupt = { turnId: string; confirmationSignal: AbortSignal };
+type NativeRequest = { threadId: string | null; turnId: string; error?: string };
 
 const providerEnvironment = z.record(z.string(), z.string()).optional();
 const progressMetadataKey = "codex-goal.progress";
@@ -61,11 +56,9 @@ const codexInstructions = [
 ].join(" ");
 const claudeInstructions = [
   `Use the Paseo tool ${goalToolName} for this session's native Goal. If tool discovery is deferred, search for ${goalToolName}.`,
-  "Use read for the objective, state, and last change result. Use create for a new Goal, set for a replacement, append for a small addition, and clear to remove an active Goal. Creating, replacing, or appending starts a new native Goal.",
-  "An active Claude Goal can prevent the turn from ending. Changing or clearing it interrupts the turn and sends the native command immediately. Only request a change to an active Goal when the user explicitly asks. Tell the user that the turn may end before you can reply, and call the tool once. Do not retry, run a shell command, or invoke a skill.",
-  "When there is no active Goal, a queued change is eligible for delivery after the turn completes successfully. Tell the user it is queued, then finish the reply. Do not wait within the turn. Confirm the outcome with a later read.",
+  "Use read for the objective, state, and last change result. Use create for a new Goal, set for a replacement, append for a small addition, and clear to remove a Goal. When explicitly asked, use pause to stop the native Goal and save its objective, or resume to restart that objective in the same conversation.",
+  "Apply explicitly requested changes immediately. A change that sends a native command can replace the current chat turn. Call the tool once. The panel or a later read can confirm the outcome.",
   handoffInstructions,
-  "Claude Code has no pause or resume action in this tool.",
 ].join(" ");
 const openCodeInstructions = [
   `Use the Paseo tool ${goalToolName} for this session's native Goal. If tool discovery is deferred, search for ${goalToolName}.`,
@@ -73,6 +66,26 @@ const openCodeInstructions = [
   handoffInstructions,
   "Use pause or clear only when explicitly requested. Resume a manually paused Goal only when the user asks. Use resume to continue the same Goal with a fresh round budget. Report a change only after the tool confirms the native state.",
 ].join(" ");
+const antigravityInstructions = [
+  `Use ${goalToolName} to read the native Antigravity Goal or request a new /goal run.`,
+  "Use create for a new objective or set for a replacement. Use pause to stop the run and save its objective, resume to restart that objective, or clear to remove the goal. Only make these changes when explicitly requested. Changes apply immediately and may replace the current chat turn. Call the tool once. The panel or a later read can confirm the outcome.",
+  handoffInstructions,
+].join(" ");
+const pluginGoalInstructions = [
+  `Use ${goalToolName} to track a Paseo plugin Goal in this conversation when the user requests ongoing tracking.`,
+  "The plugin stores the objective and status. It does not automatically run, pause, or resume the agent.",
+  "Use create for a new Goal. Use set to revise the full objective with the same ID, or append for a small addition. Both activate the Goal. Use progress with the current Goal ID to save a short current-task note while active. Use complete after verifying the objective is achieved. Only pause, resume, or clear when the user asks.",
+  handoffInstructions,
+].join(" ");
+
+async function openCodeEnvironment(paseo: Paseo) {
+  const { config } = await paseo.config.get();
+  return providerEnvironment.parse(config.providers.opencode?.env) ?? {};
+}
+
+function hasOpenCodeServer(env: Record<string, string>) {
+  return Boolean((env.PASEO_OPENCODE_SERVER_URL ?? process.env.PASEO_OPENCODE_SERVER_URL)?.trim());
+}
 
 async function goalResult(run: () => Promise<GoalSnapshot>) {
   try {
@@ -114,18 +127,27 @@ async function inspectGoal(
   const turnStartedAt = agent.status === "running" ? agent.activeTurn?.startedAt ?? null : null;
 
   try {
-    const { config } = await paseo.config.get();
-    const env = providerEnvironment.parse(config.providers[provider]?.env) ?? {};
+    if (provider === "antigravity") {
+      if (checkCapability) await checkGoalCommand(paseo, agentId, provider);
+      return threadId ? await readAntigravityGoal(paseo.agents.ref(agentId), threadId, signal) :
+        { threadId, goal: null, liveSeconds: null };
+    }
+    if (provider !== "codex" && provider !== "claude" && provider !== "opencode") return readPluginGoal(agent);
     if (provider === "opencode") {
+      const env = await openCodeEnvironment(paseo);
+      if (!hasOpenCodeServer(env)) return readPluginGoal(agent);
       const connection = openCodeConnection(env);
       if (!threadId) throw new GoalError("unavailable");
       const goal = await readOpenCodeGoal(connection, threadId, signal);
       return { threadId, goal, liveSeconds: null };
     }
+    const { config } = await paseo.config.get();
+    const env = providerEnvironment.parse(config.providers[provider]?.env) ?? {};
     if (!threadId) return { threadId, goal: null, liveSeconds: null };
     if (provider === "claude") {
       const { goal, clearedObjective } = await readClaudeGoal(
         agent.cwd, env.CLAUDE_CONFIG_DIR ?? process.env.CLAUDE_CONFIG_DIR, threadId, signal,
+        claudePausedGoal.safeParse(agent.metadata?.[claudePauseKey(threadId)]).data,
       );
       return { threadId, goal, liveSeconds: null, claudeClearedObjective: clearedObjective };
     }
@@ -194,9 +216,11 @@ function hasApplied(action: GoalAction, before: GoalSnapshot, after: GoalSnapsho
   }
 }
 
-function claudeAction(edit: ClaudeEdit, before: GoalSnapshot) {
-  if (edit.kind === "clear") {
-    if (before.goal?.status !== "active") throw new GoalError("noGoal");
+function claudeAction(edit: GoalEdit, before: GoalSnapshot): GoalAction {
+  if (!("objective" in edit)) {
+    const status = before.goal?.status;
+    if (edit.kind === "resume" ? status !== "paused" :
+      status !== "active" && (edit.kind !== "clear" || status !== "paused")) throw new GoalError("noGoal");
     return edit;
   }
   let objective = edit.objective;
@@ -212,7 +236,7 @@ async function sendGoalCommand(
   paseo: Paseo, agentId: string, action: GoalAction, before: GoalSnapshot, signal: AbortSignal,
   previousGoalId?: string,
   provider: "codex" | "claude" = "codex",
-  interrupt?: { turnId: string; confirmationSignal: AbortSignal },
+  interrupt?: Interrupt,
 ) {
   const args = action.kind === "set" ? action.objective : action.kind;
   if (provider === "claude") {
@@ -243,13 +267,48 @@ async function sendGoalCommand(
   throw new GoalError("unconfirmed");
 }
 
+async function applyClaudeAction(
+  paseo: Paseo, agentId: string, action: GoalAction, before: GoalSnapshot, signal: AbortSignal,
+  interrupt?: Interrupt,
+) {
+  if (action.kind !== "pause" && action.kind !== "resume" &&
+    !(action.kind === "clear" && before.goal?.status === "paused")) {
+    return sendGoalCommand(paseo, agentId, action, before, signal, undefined, "claude", interrupt);
+  }
+  if (!before.threadId || !before.goal) throw new GoalError("noGoal");
+  const key = claudePauseKey(before.threadId);
+  const agent = await readAgent(paseo, agentId, "claude");
+  if ((agent.runtimeInfo?.sessionId ?? agent.persistence?.sessionId) !== before.threadId) {
+    throw new GoalError("sessionChanged");
+  }
+  signal.throwIfAborted();
+  const handle = paseo.agents.ref(agentId);
+  if (action.kind === "resume") {
+    return sendGoalCommand(
+      paseo, agentId, { kind: "set", objective: before.goal.objective }, before, signal, undefined, "claude", interrupt,
+    );
+  }
+  try {
+    await handle.setMetadata({ [key]: action.kind === "pause" ? { ...before.goal, status: "paused" } : null });
+  } catch {
+    signal.throwIfAborted();
+    throw new GoalError("goalWrite");
+  }
+  if (action.kind === "clear") return { ...before, goal: null };
+  const after = await sendGoalCommand(
+    paseo, agentId, { kind: "clear" }, before, signal, undefined, "claude", interrupt,
+  );
+  if (after.goal?.status !== "paused" || after.goal.id !== before.goal.id) throw new GoalError("unconfirmed");
+  return after;
+}
+
 export default function contribute(server: PluginServerContext) {
   const pending = new Set<string>();
-  const claudeChanges = new Map<string, ClaudeChange>();
+  const nativeRequests = new Map<string, NativeRequest>();
   const lifetime = new AbortController();
 
   async function rememberGoal(
-    paseo: Paseo, agentId: string, provider: GoalProvider, { claudeClearedObjective, ...snapshot }: InspectedGoal,
+    paseo: Paseo, agentId: string, provider: GoalProvider, { claudeClearedObjective, commandId, ...snapshot }: InspectedGoal,
   ) {
     const agent = await readAgent(paseo, agentId, provider);
     const threadId = agent.runtimeInfo?.sessionId ?? agent.persistence?.sessionId ?? null;
@@ -276,22 +335,12 @@ export default function contribute(server: PluginServerContext) {
 
   async function readWithHandoff(paseo: Paseo, agentId: string, provider: GoalProvider, signal: AbortSignal) {
     const snapshot = await inspectGoal(paseo, agentId, provider, signal);
+    const request = nativeRequests.get(agentId);
+    if (request?.error && request.threadId === snapshot.threadId) snapshot.unconfirmed = true;
     return rememberGoal(paseo, agentId, provider, snapshot);
   }
 
-  async function waitForClaudeTurn(paseo: Paseo, agentId: string, change: ClaudeChange, signal: AbortSignal) {
-    for (const milliseconds of [0, 50, 100, 200, 400, 800, 1000]) {
-      await delay(milliseconds, undefined, { signal });
-      const agent = await readAgent(paseo, agentId, "claude");
-      const sessionId = agent.runtimeInfo?.sessionId ?? agent.persistence?.sessionId ?? null;
-      if (sessionId !== change.threadId) throw new GoalError("sessionChanged");
-      if (agent.activeTurn?.turnId && agent.activeTurn.turnId !== change.turnId) throw new GoalError("claudeTurnActive");
-      if (agent.status !== "running" && !agent.activeTurn) return;
-    }
-    throw new GoalError("claudeTurnActive");
-  }
-
-  async function withPendingEdit(agentId: string, signal: AbortSignal, edit: () => Promise<GoalSnapshot>) {
+  async function withPendingEdit<Result>(agentId: string, signal: AbortSignal, edit: () => Promise<Result>) {
     if (pending.has(agentId)) throw new GoalError("busy");
     pending.add(agentId);
     try {
@@ -304,28 +353,46 @@ export default function contribute(server: PluginServerContext) {
 
   async function applyGoalEdit(
     paseo: Paseo, agentId: string, edit: GoalEdit, signal: AbortSignal, base?: GoalChangeBase,
-    provider: GoalProvider = "codex",
+    provider: GoalProvider = "codex", nativeOnly = false, request?: NativeRequest,
   ) {
-    if (provider === "claude") {
-      const change = claudeChanges.get(agentId);
-      if (change?.state === "queued" || change?.state === "applying") throw new GoalError("busy");
-    }
+    const currentRequest = nativeRequests.get(agentId);
+    if (currentRequest && !currentRequest.error && currentRequest !== request) throw new GoalError("busy");
+    if (!request) nativeRequests.delete(agentId);
     return withPendingEdit(agentId, signal, async () => {
-      await readAgent(paseo, agentId, provider);
-      await checkGoalCommand(paseo, agentId, provider);
-
-      const before = await inspectGoal(paseo, agentId, provider, signal, false);
+      if (provider === "codex" || provider === "claude") {
+        await readAgent(paseo, agentId, provider);
+        await checkGoalCommand(paseo, agentId, provider);
+      }
+      const before = await inspectGoal(paseo, agentId, provider, signal, provider === "antigravity");
+      if (request && before.threadId !== request.threadId) throw new GoalError("sessionChanged");
       if (base && !matchesExpectedGoal(before, base.threadId, base.expected)) throw new GoalError("goalChanged");
 
+      if (before.source === "plugin") {
+        if (nativeOnly) throw new GoalError("sessionChanged");
+        const after = await writePluginGoal(
+          paseo.agents.ref(agentId), provider, before, editPluginGoal(before, edit), signal,
+        );
+        return rememberGoal(paseo, agentId, provider, after);
+      }
+
+      if (provider === "antigravity") {
+        const after = await applyAntigravityAction(paseo, agentId, edit, before, signal, request);
+        return rememberGoal(paseo, agentId, provider, after);
+      }
+
       if (provider === "claude") {
-        if (edit.kind !== "set" && edit.kind !== "clear") throw new GoalError("unsupported");
-        const action = claudeAction(edit.kind === "set" ? edit : { kind: "clear" }, before);
-        const after = await sendGoalCommand(paseo, agentId, action, before, signal, undefined, "claude");
-        claudeChanges.delete(agentId);
+        const action = claudeAction(edit, before);
+        const agent = await readAgent(paseo, agentId, provider);
+        const turnId = agent.activeTurn?.turnId;
+        if (request && turnId && turnId !== request.turnId) throw new GoalError("claudeTurnActive");
+        if (agent.status === "running" && !turnId) throw new GoalError("claudeTurnActive");
+        const after = await applyClaudeAction(paseo, agentId, action, before, signal,
+          turnId ? { turnId, confirmationSignal: lifetime.signal } : undefined);
         return rememberGoal(paseo, agentId, provider, after);
       }
 
       if (provider === "opencode") {
+        await checkGoalCommand(paseo, agentId, provider);
         if (edit.kind === "append") throw new GoalError("unsupported");
         const action = edit.kind === "create" ? { kind: "set" as const, objective: edit.objective } : edit;
         if (action.kind !== "set" && !before.goal) throw new GoalError("noGoal");
@@ -369,6 +436,124 @@ export default function contribute(server: PluginServerContext) {
     });
   }
 
+  async function sendAntigravityGoal(
+    paseo: Paseo, agentId: string, objective: string, before: AntigravityGoal, signal: AbortSignal, interrupt?: Interrupt,
+  ) {
+    if (!before.threadId) throw new GoalError("unavailable");
+    if (Array.from(objective).length > 4000) throw new GoalError("objectiveLength");
+    const agent = await readAgent(paseo, agentId, "antigravity");
+    if ((agent.runtimeInfo?.sessionId ?? agent.persistence?.sessionId) !== before.threadId) {
+      throw new GoalError("sessionChanged");
+    }
+    if (interrupt ? agent.activeTurn?.turnId !== interrupt.turnId : agent.status === "running" || agent.activeTurn) {
+      throw new GoalError("antigravityTurnActive");
+    }
+    const handle = paseo.agents.ref(agentId);
+    const messageId = randomUUID();
+    signal.throwIfAborted();
+    await handle.send(`/goal ${objective}`, { messageId, activeTurnBehavior: interrupt ? "interrupt" : "steer" });
+    const confirmationSignal = interrupt?.confirmationSignal ?? signal;
+    for (const milliseconds of [0, 150, 300, 550, 1000, 1500, 2000]) {
+      await delay(milliseconds, undefined, { signal: confirmationSignal });
+      const after = await readAntigravityGoal(handle, before.threadId, confirmationSignal);
+      if (after.commandId === `acp:${messageId}`) {
+        if (after.goal?.objective === objective) return after;
+        if (after.unconfirmed) break;
+      }
+    }
+    throw new GoalError("unconfirmed");
+  }
+
+  async function applyAntigravityAction(
+    paseo: Paseo, agentId: string, edit: GoalEdit, before: AntigravityGoal, signal: AbortSignal, request?: NativeRequest,
+  ) {
+    const agent = await readAgent(paseo, agentId, "antigravity");
+    if ((agent.runtimeInfo?.sessionId ?? agent.persistence?.sessionId) !== before.threadId) {
+      throw new GoalError("sessionChanged");
+    }
+    const turnId = agent.activeTurn?.turnId;
+    if (request && turnId && turnId !== request.turnId) throw new GoalError("antigravityTurnActive");
+    const start = (objective: string) => sendAntigravityGoal(
+      paseo, agentId, objective, before, signal, turnId ? { turnId, confirmationSignal: lifetime.signal } : undefined,
+    );
+    if (edit.kind === "create" || edit.kind === "set") return start(edit.objective);
+    if (edit.kind === "append") {
+      if (!before.goal) throw new GoalError("noGoal");
+      return start(`${before.goal.objective.trimEnd()}\n\n${edit.objective}`);
+    }
+    if (edit.kind === "resume") {
+      if (before.goal?.status !== "paused") throw new GoalError("noGoal");
+      return start(before.goal.objective);
+    }
+    if (!before.threadId || !before.commandId || !before.goal ||
+      (edit.kind === "pause" && before.goal.status !== "active")) throw new GoalError("noGoal");
+    const handle = paseo.agents.ref(agentId);
+    if (before.goal.status === "active" && turnId !== before.commandId) throw new GoalError("goalChanged");
+    signal.throwIfAborted();
+    const paused = edit.kind === "pause" ? { ...before.goal, status: "paused" } as const : null;
+    try {
+      await handle.setMetadata({ [antigravityControlKey(before.threadId)]: { commandId: before.commandId, paused } });
+    } catch {
+      throw new GoalError("goalWrite");
+    }
+    if (before.goal.status === "active") {
+      const current = await readAgent(paseo, agentId, "antigravity");
+      if ((current.runtimeInfo?.sessionId ?? current.persistence?.sessionId) !== before.threadId) {
+        throw new GoalError("sessionChanged");
+      }
+      if (current.activeTurn?.turnId === before.commandId) await handle.reload();
+    }
+    const after = await inspectGoal(paseo, agentId, "antigravity", lifetime.signal, false);
+    if (after.threadId !== before.threadId) throw new GoalError("sessionChanged");
+    if (after.commandId !== before.commandId || after.goal?.status !== paused?.status) throw new GoalError("unconfirmed");
+    return after;
+  }
+
+  async function applyTurnToolEdit(
+    paseo: Paseo, agentId: string, provider: "claude" | "antigravity", action: GoalEdit, signal: AbortSignal,
+  ) {
+    try {
+      return await withPendingEdit(agentId, signal, async () => {
+        const current = nativeRequests.get(agentId);
+        if (current && !current.error) throw new GoalError("busy");
+        const agent = await readAgent(paseo, agentId, provider);
+        const turnId = agent.activeTurn?.turnId;
+        if (!turnId) throw new GoalError("unavailable");
+        const before = await inspectGoal(paseo, agentId, provider, signal);
+        const latest = await readAgent(paseo, agentId, provider);
+        if ((latest.runtimeInfo?.sessionId ?? latest.persistence?.sessionId ?? null) !== before.threadId) {
+          throw new GoalError("sessionChanged");
+        }
+        if (latest.activeTurn?.turnId !== turnId) {
+          throw new GoalError(provider === "claude" ? "claudeTurnActive" : "antigravityTurnActive");
+        }
+        if (provider === "claude") claudeAction(action, before);
+        else {
+          if (action.kind === "resume" ? before.goal?.status !== "paused" :
+            action.kind === "pause" ? before.goal?.status !== "active" :
+            (action.kind === "append" || action.kind === "clear") && !before.goal) throw new GoalError("noGoal");
+        }
+        signal.throwIfAborted();
+        const request: NativeRequest = { threadId: before.threadId, turnId };
+        nativeRequests.set(agentId, request);
+        const base = { threadId: before.threadId, expected: before.goal };
+        void delay(350, undefined, { signal: lifetime.signal }).then(async () => {
+          await applyGoalEdit(paseo, agentId, action, lifetime.signal, base, provider, true, request);
+          if (nativeRequests.get(agentId) === request) nativeRequests.delete(agentId);
+        }).catch((error: unknown) => {
+          request.error = error instanceof GoalError ? error.code : "unconfirmed";
+        });
+        return {
+          text: "Goal change accepted for immediate delivery. It may replace the current reply. Check the Goal panel or read again to confirm the result.",
+          structuredContent: { goal: before.goal, change: { state: "accepted" } },
+        };
+      });
+    } catch (error) {
+      if (error instanceof GoalError) return { isError: true, text: `Could not ${action.kind} the native Goal: ${error.code}.` };
+      throw error;
+    }
+  }
+
   async function clearProgress(paseo: Paseo, agentId: string) {
     try {
       await paseo.agents.ref(agentId).setMetadata({ [progressMetadataKey]: null });
@@ -396,11 +581,16 @@ export default function contribute(server: PluginServerContext) {
     });
   }
 
-  async function toolResult(action: string, run: () => Promise<GoalSnapshot>) {
+  async function toolResult(action: string, run: () => Promise<GoalSnapshot>, source = "native Goal", agentId?: string) {
     const result = await goalResult(run);
-    if ("error" in result) return { isError: true, text: `Could not ${action} the native Goal: ${result.error}.` };
+    if ("error" in result) return { isError: true, text: `Could not ${action} the ${source}: ${result.error}.` };
+    const nativeRequest = agentId ? nativeRequests.get(agentId) : undefined;
     return { structuredContent: {
       goal: result.goal, progress: result.progress ?? null, ...(result.handoff ? { handoff: result.handoff } : {}),
+      ...(result.source ? { source: result.source } : {}), ...(result.unconfirmed ? { unconfirmed: true } : {}),
+      ...(nativeRequest?.threadId === result.threadId ? {
+        change: nativeRequest.error ? { state: "failed", error: nativeRequest.error } : { state: "accepted" },
+      } : {}),
     } };
   }
 
@@ -462,59 +652,14 @@ export default function contribute(server: PluginServerContext) {
         z.object({ kind: z.literal("set"), objective: newGoalObjective }),
         z.object({ kind: z.literal("append"), objective: z.string().trim().min(1) }),
         z.object({ kind: z.literal("read") }),
-        z.object({ kind: z.literal("clear") }),
+        z.object({ kind: z.enum(["pause", "resume", "clear"]) }),
       ]),
     }),
-    async execute({ action }, { agent: { id: agentId }, paseo, signal }) {
+    execute({ action }, { agent: { id: agentId }, paseo, signal }) {
       const editSignal = AbortSignal.any([signal, lifetime.signal]);
-      try {
-        if (action.kind === "read") {
-          const before = await readWithHandoff(paseo, agentId, "claude", editSignal);
-          const change = claudeChanges.get(agentId);
-          return { structuredContent: {
-            goal: before.goal, progress: null, ...(before.handoff ? { handoff: before.handoff } : {}),
-            ...(change && change.threadId === before.threadId ? {
-              change: { state: change.state, ...(change.error ? { error: change.error } : {}) },
-            } : {}),
-          } };
-        }
-        const change = claudeChanges.get(agentId);
-        if (pending.has(agentId) || change?.state === "queued" || change?.state === "applying") throw new GoalError("busy");
-        const agent = await readAgent(paseo, agentId, "claude");
-        const threadId = agent.runtimeInfo?.sessionId ?? agent.persistence?.sessionId;
-        const turnId = agent.activeTurn?.turnId;
-        if (!threadId || !turnId) throw new GoalError("unavailable");
-        const before = await inspectGoal(paseo, agentId, "claude", editSignal);
-        if (before.threadId !== threadId) throw new GoalError("sessionChanged");
-        const native = claudeAction(action, before);
-        const latest = await readAgent(paseo, agentId, "claude");
-        if ((latest.runtimeInfo?.sessionId ?? latest.persistence?.sessionId) !== threadId) {
-          throw new GoalError("sessionChanged");
-        }
-        if (latest.activeTurn?.turnId !== turnId) throw new GoalError("claudeTurnActive");
-        editSignal.throwIfAborted();
-        const current = claudeChanges.get(agentId);
-        if (pending.has(agentId) || current?.state === "queued" || current?.state === "applying") throw new GoalError("busy");
-        if (before.goal?.status === "active") {
-          return toolResult(action.kind, () => withPendingEdit(agentId, editSignal, async () => {
-            const after = await sendGoalCommand(paseo, agentId, native, before, editSignal, undefined, "claude", {
-              turnId, confirmationSignal: lifetime.signal,
-            });
-            claudeChanges.delete(agentId);
-            return rememberGoal(paseo, agentId, "claude", after);
-          }));
-        }
-        claudeChanges.set(agentId, {
-          threadId, turnId, action: native, before, state: "queued", delivery: new AbortController(),
-        });
-        return {
-          text: "The change is queued for the end of this turn. Finish your reply now. A later Goal Manager read can confirm the outcome.",
-          structuredContent: { goal: before.goal, change: { state: "queued" } },
-        };
-      } catch (error) {
-        if (error instanceof GoalError) return { isError: true, text: `Could not ${action.kind} the native Goal: ${error.code}.` };
-        throw error;
-      }
+      return action.kind === "read"
+        ? toolResult("read", () => readWithHandoff(paseo, agentId, "claude", editSignal), "native Goal", agentId)
+        : applyTurnToolEdit(paseo, agentId, "claude", action, editSignal);
     },
   });
 
@@ -531,9 +676,75 @@ export default function contribute(server: PluginServerContext) {
     }),
     execute({ action }, { agent, paseo, signal }) {
       const editSignal = AbortSignal.any([signal, lifetime.signal]);
-      return toolResult(action.kind, () => action.kind === "read"
-        ? readWithHandoff(paseo, agent.id, "opencode", editSignal)
-        : applyGoalEdit(paseo, agent.id, action, editSignal, undefined, "opencode"));
+      return toolResult(action.kind, async () => {
+        if (action.kind !== "read") return applyGoalEdit(paseo, agent.id, action, editSignal, undefined, "opencode", true);
+        const before = await inspectGoal(paseo, agent.id, "opencode", editSignal);
+        if (before.source === "plugin") throw new GoalError("sessionChanged");
+        return rememberGoal(paseo, agent.id, "opencode", before);
+      });
+    },
+  });
+
+  const antigravityTool = defineAgentTool({
+    name: goalToolName,
+    title: goalToolTitle,
+    description: antigravityInstructions,
+    input: z.object({
+      action: z.discriminatedUnion("kind", [
+        z.object({ kind: z.enum(["create", "set", "append"]), objective: newGoalObjective }),
+        z.object({ kind: z.literal("read") }),
+        z.object({ kind: z.enum(["pause", "resume", "clear"]) }),
+      ]),
+    }),
+    execute({ action }, { agent: { id: agentId }, paseo, signal }) {
+      const editSignal = AbortSignal.any([signal, lifetime.signal]);
+      return action.kind === "read"
+        ? toolResult("read", () => readWithHandoff(paseo, agentId, "antigravity", editSignal), "native Goal", agentId)
+        : applyTurnToolEdit(paseo, agentId, "antigravity", action, editSignal);
+    },
+  });
+
+  const pluginTool = defineAgentTool({
+    name: goalToolName,
+    title: goalToolTitle,
+    description: pluginGoalInstructions,
+    input: z.object({
+      action: z.discriminatedUnion("kind", [
+        z.object({ kind: z.enum(["create", "set", "append"]), objective: newGoalObjective }),
+        z.object({ kind: z.literal("read") }),
+        z.object({ kind: z.enum(["pause", "resume", "clear"]) }),
+        z.object({ kind: z.literal("complete") }),
+        z.object({
+          kind: z.literal("progress"),
+          goalId: z.string().min(1),
+          progress: z.object({ kind: z.literal("task"), task: z.string().trim().min(1).max(240) }),
+        }),
+      ]),
+    }),
+    execute({ action }, { agent, paseo, signal }) {
+      const editSignal = AbortSignal.any([signal, lifetime.signal]);
+      return toolResult(action.kind, async () => {
+        if (action.kind === "read") {
+          const before = await inspectGoal(paseo, agent.id, agent.provider, editSignal);
+          if (before.source !== "plugin") throw new GoalError("sessionChanged");
+          return rememberGoal(paseo, agent.id, agent.provider, before);
+        }
+        return withPendingEdit(agent.id, editSignal, async () => {
+          const before = await inspectGoal(paseo, agent.id, agent.provider, editSignal);
+          if (before.source !== "plugin") throw new GoalError("sessionChanged");
+          let next: GoalSnapshot;
+          if (action.kind === "progress") {
+            if (!before.goal) throw new GoalError("noGoal");
+            if (before.goal.id !== action.goalId) throw new GoalError("goalChanged");
+            if (!canReportProgress(before.goal.status, action.progress)) throw new GoalError("progressStatus");
+            next = { ...before, progress: action.progress };
+          } else {
+            next = editPluginGoal(before, action);
+          }
+          const after = await writePluginGoal(paseo.agents.ref(agent.id), agent.provider, before, next, editSignal);
+          return rememberGoal(paseo, agent.id, agent.provider, after);
+        });
+      }, "Paseo plugin Goal");
     },
   });
 
@@ -541,6 +752,7 @@ export default function contribute(server: PluginServerContext) {
     codex: { tool: codexTool, instructions: codexInstructions },
     claude: { tool: claudeTool, instructions: claudeInstructions },
     opencode: { tool: openCodeTool, instructions: openCodeInstructions },
+    antigravity: { tool: antigravityTool, instructions: antigravityInstructions },
   };
 
   server.registerSettings(shortcutSettings);
@@ -555,57 +767,19 @@ export default function contribute(server: PluginServerContext) {
   const removeOpenHook = server.addHook("agent.open.before", async ({ request }, context) => {
     if (request.background || request.purpose === "history") return;
     const { provider } = request;
-    if (provider !== "codex" && provider !== "claude" && provider !== "opencode") return;
-    if (provider === "opencode") {
-      const { config } = await context.paseo.config.get();
-      const env = providerEnvironment.parse(config.providers.opencode?.env) ?? {};
-      if (!(env.PASEO_OPENCODE_SERVER_URL ?? process.env.PASEO_OPENCODE_SERVER_URL)?.trim()) return;
-    }
-    const { tool, instructions } = toolsByProvider[provider];
+    const contribution = provider === "codex" || provider === "claude" || provider === "antigravity" ||
+      (provider === "opencode" && hasOpenCodeServer(await openCodeEnvironment(context.paseo)))
+      ? toolsByProvider[provider]
+      : { tool: pluginTool, instructions: pluginGoalInstructions };
     return {
       ...request,
-      appendSystemPrompt: [...(request.appendSystemPrompt ?? []), instructions],
-      tools: [...request.tools, tool],
+      appendSystemPrompt: [...(request.appendSystemPrompt ?? []), contribution.instructions],
+      tools: [...request.tools, contribution.tool],
     };
-  });
-  const removeTurnHook = server.addHook("agent.turn.after", async ({ agent, turnId, outcome }, { paseo, signal }) => {
-    const change = claudeChanges.get(agent.id);
-    if (agent.provider !== "claude" || change?.state !== "queued" || change.turnId !== turnId) return;
-    if (outcome.kind !== "completed") {
-      change.state = "failed";
-      change.error = outcome.kind;
-      return;
-    }
-    change.state = "applying";
-    const deliverySignal = AbortSignal.any([signal, lifetime.signal, change.delivery.signal]);
-    try {
-      await withPendingEdit(agent.id, deliverySignal, async () => {
-        await waitForClaudeTurn(paseo, agent.id, change, deliverySignal);
-        const before = await inspectGoal(paseo, agent.id, "claude", deliverySignal);
-        if (before.threadId !== change.threadId) throw new GoalError("sessionChanged");
-        const expected = change.before.goal;
-        if (before.goal?.id !== expected?.id || before.goal?.objective !== expected?.objective ||
-          (change.action.kind === "clear" && before.goal?.status !== "active")) throw new GoalError("goalChanged");
-        const after = await sendGoalCommand(paseo, agent.id, change.action, before, deliverySignal, undefined, "claude");
-        await rememberGoal(paseo, agent.id, "claude", after);
-        return after;
-      });
-      change.state = "applied";
-    } catch (error) {
-      change.state = "failed";
-      change.error = error instanceof GoalError ? error.code : "unconfirmed";
-    }
-  });
-  const removeCloseHook = server.addHook("agent.close.after", async ({ agent }) => {
-    if (agent.provider !== "claude") return;
-    claudeChanges.get(agent.id)?.delivery.abort();
-    claudeChanges.delete(agent.id);
   });
   return () => {
     lifetime.abort();
+    nativeRequests.clear();
     removeOpenHook();
-    removeTurnHook();
-    removeCloseHook();
-    claudeChanges.clear();
   };
 }

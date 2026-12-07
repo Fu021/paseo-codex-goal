@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
+import { setTimeout as delay } from "node:timers/promises";
 import { loadTypeScript } from "./load-typescript.mjs";
 
 const goal = loadTypeScript(new URL("../shared/goal.ts", import.meta.url));
@@ -15,10 +16,17 @@ const store = loadTypeScript(new URL("../server/store.ts", import.meta.url), {
   modules: { "../shared/goal": goal },
 });
 const shortcuts = loadTypeScript(new URL("../shared/shortcuts.ts", import.meta.url));
+const antigravity = loadTypeScript(new URL("../server/antigravity.ts", import.meta.url), {
+  modules: { "../shared/goal": goal },
+});
+const pluginGoal = loadTypeScript(new URL("../server/plugin-goal.ts", import.meta.url), {
+  modules: { "../shared/goal": goal },
+});
 const { default: contribute } = loadTypeScript(new URL("../index.server.ts", import.meta.url), {
   modules: {
     "./shared/goal": goal, "./shared/shortcuts": shortcuts, "./server/store": store,
     "./server/opencode": {}, "./server/claude": claude,
+    "./server/antigravity": antigravity, "./server/plugin-goal": pluginGoal,
   },
 });
 
@@ -160,10 +168,20 @@ test("Claude commands require session capability, protect against stale changes,
   });
   assert.equal(tool.name, "goal_manager");
   assert.doesNotMatch(`${tool.description} ${instructions}`, /Codex|update_goal/);
-  assert.equal(tool.input.safeParse({ action: { kind: "pause" } }).success, false);
-  const invoke = (action) => tool.execute({ action }, {
+  assert.equal(tool.input.safeParse({ action: { kind: "pause" } }).success, true);
+  const invokeRaw = (action) => tool.execute({ action }, {
     agent: { id: "agent" }, paseo, signal: new AbortController().signal,
   });
+  const invoke = async (action) => {
+    const result = await invokeRaw(action);
+    if (result.structuredContent?.change?.state !== "accepted" || action.kind === "read") return result;
+    for (let attempt = 0; attempt < 50; attempt++) {
+      await delay(30);
+      const state = await invokeRaw({ kind: "read" });
+      if (state.structuredContent?.change?.state !== "accepted") return state;
+    }
+    assert.fail("Claude Goal request did not settle");
+  };
   assert.deepEqual(await invoke({ kind: "read" }), {
     structuredContent: { goal: null, progress: null, handoff },
   });
@@ -179,7 +197,6 @@ test("Claude commands require session capability, protect against stale changes,
   assert.deepEqual(await invoke({ kind: "read" }), { structuredContent: { goal: active.goal, progress: null } });
   assert.deepEqual(await change(active, { kind: "clear" }), { error: "claudeTurnActive" });
   agent.status = "idle";
-  assert.deepEqual(await change(active, { kind: "pause" }), { error: "unsupported" });
   assert.deepEqual(await change(active, { kind: "set", objective: "off" }), { error: "claudeObjective" });
   assert.deepEqual(await change(empty, { kind: "clear" }), { error: "goalChanged" });
   assert.equal((await change(active, { kind: "clear" })).goal, null);
@@ -193,7 +210,6 @@ test("Claude commands require session capability, protect against stale changes,
   async function finishTurn(turnId, outcome = { kind: "completed" }) {
     agent.status = "idle";
     delete agent.activeTurn;
-    await hooks.get("agent.turn.after")({ agent, turnId, outcome }, hookContext);
   }
   async function completeCurrent() {
     const current = (await read()).goal;
@@ -202,21 +218,13 @@ test("Claude commands require session capability, protect against stale changes,
     }))}\n`);
   }
   startTurn("create");
-  assert.equal((await invoke({ kind: "create", objective: "Test from chat" })).structuredContent.change.state, "queued");
-  assert.equal(sent.length, 2);
-  assert.equal((await invoke({ kind: "create", objective: "Duplicate" })).isError, true);
-  const panelEdit = change({ ...empty, goal: null }, { kind: "set", objective: "Overlapping panel edit" });
-  await finishTurn("create");
-  assert.deepEqual(await panelEdit, { error: "busy" });
-  const created = (await invoke({ kind: "read" })).structuredContent;
-  assert.equal(created.change.state, "applied");
+  const created = (await invoke({ kind: "create", objective: "Test from chat" })).structuredContent;
   assert.equal(created.goal.objective, "Test from chat");
+  assert.equal(agent.activeTurn, undefined);
 
   await completeCurrent();
   startTurn("append");
-  await invoke({ kind: "append", objective: "Review logs" });
-  await finishTurn("append");
-  const appended = (await read()).goal;
+  const appended = (await invoke({ kind: "append", objective: "Review logs" })).structuredContent.goal;
   assert.notEqual(appended.id, created.goal.id);
   assert.equal(appended.objective, "Test from chat\n\nReview logs");
 
@@ -232,77 +240,12 @@ test("Claude commands require session capability, protect against stale changes,
   await finishTurn("unrelated-turn");
   assert.equal(sent.length, 4);
 
-  startTurn("stale");
-  await invoke({ kind: "set", objective: "Do not apply a stale replacement" });
-  await appendFile(transcript, `${JSON.stringify(record(randomUUID(), { sentinel: true, met: false, condition: "Manually replaced" }))}\n`);
-  await finishTurn("stale");
-  assert.deepEqual((await invoke({ kind: "read" })).structuredContent.change, { state: "failed", error: "goalChanged" });
-  assert.equal((await read()).goal.objective, "Manually replaced");
-
-  await completeCurrent();
-  startTurn("cancel");
-  await invoke({ kind: "set", objective: "Canceled change" });
-  await finishTurn("cancel", { kind: "canceled", reason: "interrupted" });
-  assert.deepEqual((await invoke({ kind: "read" })).structuredContent.change, { state: "failed", error: "canceled" });
-  assert.equal(sent.length, 4);
-
-  startTurn("failed");
-  await invoke({ kind: "set", objective: "Failed change" });
-  await finishTurn("failed", { kind: "failed", error: { message: "Turn failed" } });
-  assert.deepEqual((await invoke({ kind: "read" })).structuredContent.change, { state: "failed", error: "failed" });
-  assert.equal(sent.length, 4);
-
-  startTurn("session-switch");
-  await invoke({ kind: "set", objective: "Switched session" });
-  agent.runtimeInfo = { sessionId: randomUUID() };
-  await finishTurn("session-switch");
-  assert.equal((await invoke({ kind: "read" })).structuredContent.change, undefined);
-  agent.runtimeInfo = { sessionId };
-  assert.deepEqual((await invoke({ kind: "read" })).structuredContent.change, { state: "failed", error: "sessionChanged" });
-  assert.equal(sent.length, 4);
-
-  startTurn("finishing");
-  await invoke({ kind: "set", objective: "Wait until the turn settles" });
-  const finishing = hooks.get("agent.turn.after")({
-    agent, turnId: "finishing", outcome: { kind: "completed" },
-  }, hookContext);
-  setTimeout(() => {
-    agent.status = "idle";
-    delete agent.activeTurn;
-  }, 75);
-  await finishing;
-  assert.equal((await read()).goal.objective, "Wait until the turn settles");
-  assert.equal((await invoke({ kind: "read" })).structuredContent.change.state, "applied");
-
-  await completeCurrent();
-  startTurn("old-turn");
-  await invoke({ kind: "set", objective: "Do not touch a newer turn" });
-  agent.activeTurn = { turnId: "new-turn" };
-  await hooks.get("agent.turn.after")({
-    agent, turnId: "old-turn", outcome: { kind: "completed" },
-  }, hookContext);
-  assert.deepEqual((await invoke({ kind: "read" })).structuredContent.change, { state: "failed", error: "claudeTurnActive" });
-  assert.equal((await read()).goal.objective, "Wait until the turn settles");
-
-  startTurn("closing");
-  await invoke({ kind: "set", objective: "Do not apply after a close" });
-  const closing = hooks.get("agent.turn.after")({
-    agent, turnId: "closing", outcome: { kind: "completed" },
-  }, hookContext);
-  await hooks.get("agent.close.after")({ agent }, hookContext);
-  await finishTurn("closing");
-  await closing;
-  assert.equal((await invoke({ kind: "read" })).structuredContent.change, undefined);
-  assert.equal((await read()).goal.objective, "Wait until the turn settles");
-  assert.equal(sent.length, 5);
-
   assert.equal((await change(await read(), { kind: "set", objective: "Ready to clear" })).goal.objective, "Ready to clear");
   assert.equal((await change(await read(), { kind: "clear" })).goal, null);
   assert.equal((await read()).goal, null);
   assert.deepEqual(sent.slice(2), [
     "/goal Test from chat",
     "/goal Test from chat\n\nReview logs",
-    "/goal Wait until the turn settles",
     "/goal Ready to clear",
     "/goal clear",
   ]);
@@ -329,6 +272,45 @@ test("Claude commands require session capability, protect against stale changes,
   assert.equal(agent.metadata["codex-goal.handoff"].objective, toClear.goal.objective);
   await rename(`${transcript}.saved`, transcript);
   assert.deepEqual((await read()).goal, toClear.goal);
+  loseTranscriptOnClear = false;
+
+  startTurn("pause-from-panel");
+  const paused = await change(toClear, { kind: "pause" });
+  assert.deepEqual(paused.goal, { ...toClear.goal, status: "paused" });
+  assert.equal(agent.activeTurn, undefined);
+  assert.equal(sent.at(-1), "/goal clear");
+  assert.deepEqual((await read()).goal, paused.goal);
+  assert.deepEqual(await change(toClear, { kind: "resume" }), { error: "goalChanged" });
+
+  startTurn("unrelated-chat");
+  await finishTurn("unrelated-chat");
+  assert.deepEqual((await read()).goal, paused.goal);
+  const resumed = await change(paused, { kind: "resume" });
+  assert.equal(resumed.goal.objective, paused.goal.objective);
+  assert.equal(resumed.goal.status, "active");
+  assert.notEqual(resumed.goal.id, paused.goal.id);
+
+  startTurn("pause-from-chat");
+  const pausedFromChat = (await invoke({ kind: "pause" })).structuredContent.goal;
+  assert.equal(pausedFromChat.status, "paused");
+  assert.equal(pausedFromChat.id, resumed.goal.id);
+  startTurn("resume-from-chat");
+  const resumedFromChat = (await invoke({ kind: "resume" })).structuredContent;
+  assert.equal(agent.activeTurn, undefined);
+  assert.equal(resumedFromChat.goal.status, "active");
+  assert.equal(resumedFromChat.goal.objective, pausedFromChat.objective);
+  assert.notEqual(resumedFromChat.goal.id, pausedFromChat.id);
+  assert.equal((await change(await read(), { kind: "clear" })).goal, null);
+  assert.equal((await read()).goal, null);
+
+  const newGoal = await change(await read(), { kind: "set", objective: "Pause and clear" });
+  const pausedToClear = await change(newGoal, { kind: "pause" });
+  assert.equal(pausedToClear.goal.status, "paused");
+  const commandCount = sent.length;
+  assert.equal((await change(pausedToClear, { kind: "clear" })).goal, null);
+  assert.equal((await read()).goal, null);
+  assert.equal(sent.length, commandCount);
+
   handle.commands = async () => ({ commands: [] });
   assert.deepEqual(await read(), { error: "claudeVersion" });
   agent.provider = "codex";

@@ -6,21 +6,10 @@ import {
 } from "@getpaseo/plugin/client";
 import { useSyncExternalStore } from "react";
 import {
-  createGoalIcon, GoalPopover, GoalSubscriptionNotice, GoalUnsupportedNotice, type GoalSubscriptionStatus,
+  createGoalIcon, GoalPopover, GoalSubscriptionNotice, type GoalSubscriptionStatus,
 } from "./client/goal";
-import { messages } from "./client/messages";
 import { ShortcutSettings } from "./client/shortcuts";
-import { goalProvider, type GoalProvider } from "./shared/goal";
-
-const providerNames = new Map<string, [name: string, shortName?: string]>([
-  ["antigravity", ["Antigravity"]],
-  ["copilot", ["GitHub Copilot", "Copilot"]],
-  ["hoplite", ["Hoplite"]],
-  ["muse", ["Muse Code", "Muse"]],
-  ["omp", ["Oh My Pi"]],
-  ["opencode", ["OpenCode"]],
-  ["pi", ["Pi"]],
-]);
+import type { GoalProvider } from "./shared/goal";
 
 export default function contribute(client: PluginClientContext) {
   const lifetime = new AbortController();
@@ -63,7 +52,7 @@ export default function contribute(client: PluginClientContext) {
   function SubscriptionNotice(props: PluginComposerItemProps) {
     const current = useSubscriptionStatus();
     const composer = useComposer();
-    if (current === "ready" || composer.context !== "agent" || !goalProvider.safeParse(composer.agent.provider).success) return null;
+    if (current === "ready" || composer.context !== "agent") return null;
     for (const agentId of pills.keys()) {
       if (client.composers({ agentId }).includes(composer)) return null;
     }
@@ -91,25 +80,15 @@ export default function contribute(client: PluginClientContext) {
     if (current?.workspaceId === workspaceId && current.provider === provider) return;
 
     remove(id);
-    const supported = goalProvider.safeParse(provider).data;
-    const [providerName, shortName = providerName] = providerNames.get(provider) ?? [provider];
     const registration = client.addComposerPill({
       id: "goal",
       workspaceId,
       agentId: id,
-      button: supported ? {
+      button: {
         title: "Goal",
         label: "Goal",
-        icon: createGoalIcon((label, title) => registration.update({ label, title }), useSubscriptionStatus, supported),
-        behavior: { kind: "popover", Content: (props) => <GoalContent {...props} provider={supported} /> },
-      } : {
-        title: messages.message("unsupportedProvider", { provider: providerName }),
-        label: shortName.length > 10 ? shortName : messages.message("pillUnsupportedProvider", { provider: shortName }),
-        icon: "CircleMinus",
-        behavior: {
-          kind: "popover",
-          Content: (props) => <GoalUnsupportedNotice {...props} provider={providerName} />,
-        },
+        icon: createGoalIcon((label, title) => registration.update({ label, title }), useSubscriptionStatus, provider),
+        behavior: { kind: "popover", Content: (props) => <GoalContent {...props} provider={provider} /> },
       },
     });
     pills.set(id, { workspaceId, provider, registration });

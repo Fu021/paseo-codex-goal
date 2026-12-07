@@ -1,0 +1,225 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { setTimeout as delay } from "node:timers/promises";
+import { loadTypeScript } from "./load-typescript.mjs";
+
+const goal = loadTypeScript(new URL("../shared/goal.ts", import.meta.url));
+const shortcuts = loadTypeScript(new URL("../shared/shortcuts.ts", import.meta.url));
+const antigravity = loadTypeScript(new URL("../server/antigravity.ts", import.meta.url), {
+  modules: { "../shared/goal": goal },
+});
+const pluginGoal = loadTypeScript(new URL("../server/plugin-goal.ts", import.meta.url), {
+  modules: { "../shared/goal": goal },
+});
+const { default: contribute } = loadTypeScript(new URL("../index.server.ts", import.meta.url), {
+  modules: {
+    "./shared/goal": goal, "./shared/shortcuts": shortcuts,
+    "./server/antigravity": antigravity, "./server/plugin-goal": pluginGoal,
+    "./server/claude": {}, "./server/opencode": {}, "./server/store": {},
+  },
+});
+const signal = new AbortController().signal;
+
+function setup(context, provider) {
+  const agent = {
+    id: "agent", provider, status: "idle", metadata: {},
+    runtimeInfo: { sessionId: "session-a" },
+  };
+  const entries = [];
+  const sent = [];
+  let segment = 0;
+  let pageError = null;
+  let finishImmediately = true;
+  function idle() {
+    agent.status = "idle";
+    delete agent.activeTurn;
+  }
+  const handle = {
+    async refresh() { return { agent }; },
+    async commands() { return { commands: [{ name: "goal", kind: "command" }] }; },
+    async setMetadata(patch) { Object.assign(agent.metadata, patch); },
+    async reload() { idle(); },
+    async send(text, { messageId, activeTurnBehavior }) {
+      if (agent.activeTurn) assert.equal(activeTurnBehavior, "interrupt");
+      sent.push(text);
+      const turnId = `acp:${messageId}`;
+      entries.push({ provider, turnId, seqStart: entries.length + 1, item: { type: "user_message", text } });
+      if (!finishImmediately) {
+        agent.status = "running";
+        agent.activeTurn = { turnId };
+        return;
+      }
+      idle();
+      entries.push({
+        provider, turnId, seqStart: entries.length + 1,
+        item: { type: "assistant_message", text: "Done. <!-- GOAL_COMPLETE -->" },
+      });
+    },
+    timeline: {
+      async refetch() {
+        return { epoch: "epoch", activeSegmentStartSeq: segment, entries, hasOlder: false, error: pageError };
+      },
+    },
+  };
+  const paseo = {
+    agents: { ref: () => handle },
+    config: { get: async () => ({ config: { providers: {} } }) },
+  };
+  const hooks = new Map();
+  const handlers = new Map();
+  const stop = contribute({
+    registerSettings() {},
+    handle: (contract, handler) => handlers.set(contract.name, handler),
+    addHook: (name, handler) => { hooks.set(name, handler); return () => {}; },
+  });
+  context.after(stop);
+  const open = (request = {}) => hooks.get("agent.open.before")({
+    request: { provider, background: false, purpose: "interactive", tools: [], ...request },
+  }, { paseo, signal });
+  const read = () => handlers.get(goal.readGoal.name)({ provider, agentId: agent.id }, { paseo });
+  const change = (base, action) => handlers.get(goal.changeGoal.name)({
+    provider, agentId: agent.id, threadId: base.threadId, expected: base.goal, action,
+  }, { paseo });
+  const invokeRaw = async (action) => {
+    const { tools: [tool] } = await open();
+    assert.equal(tool.input.safeParse({ action }).success, true);
+    return tool.execute({ action }, { agent, paseo, signal });
+  };
+  const invoke = async (action) => {
+    const result = await invokeRaw(action);
+    if (result.structuredContent?.change?.state !== "accepted" || action.kind === "read") return result;
+    for (let attempt = 0; attempt < 50; attempt++) {
+      await delay(30);
+      const state = await invokeRaw({ kind: "read" });
+      if (state.structuredContent?.change?.state !== "accepted") return state;
+    }
+    assert.fail("Antigravity Goal request did not settle");
+  };
+  return { agent, entries, sent, handle, paseo, open, read, change, invoke, invokeRaw,
+    setFinishImmediately(value) { finishImmediately = value; },
+    setSegment(value) { segment = value; }, setPageError(value) { pageError = value; } };
+}
+
+test("plugin goals are isolated by provider and session, persist, and guard concurrent changes", async (context) => {
+  const env = setup(context, "copilot");
+  assert.equal(await env.open({ background: true }), undefined);
+  assert.equal(await env.open({ purpose: "history" }), undefined);
+  const { tools: [tool] } = await env.open();
+  assert.match(tool.description, /Paseo plugin Goal/);
+  const empty = await env.read();
+  assert.equal(empty.source, "plugin");
+  const created = (await env.invoke({ kind: "create", objective: "First task" })).structuredContent;
+  assert.equal(created.source, "plugin");
+  assert.equal(created.goal.objective, "First task");
+  assert.equal(created.goal.seconds, null);
+  const edited = (await env.invoke({ kind: "append", objective: "Second task" })).structuredContent;
+  assert.equal(edited.goal.id, created.goal.id);
+  assert.equal(edited.goal.objective, "First task\n\nSecond task");
+  const progress = (await env.invoke({
+    kind: "progress", goalId: created.goal.id, progress: { kind: "task", task: "Testing" },
+  })).structuredContent;
+  assert.equal(progress.progress.task, "Testing");
+  const writeStarted = Promise.withResolvers();
+  const releaseWrite = Promise.withResolvers();
+  const write = env.handle.setMetadata;
+  env.handle.setMetadata = async (patch) => {
+    writeStarted.resolve();
+    await releaseWrite.promise;
+    await write(patch);
+  };
+  const pending = env.invoke({ kind: "set", objective: "Concurrent test" });
+  await writeStarted.promise;
+  try {
+    assert.match((await env.invoke({ kind: "clear" })).text, /busy/);
+  } finally {
+    releaseWrite.resolve();
+  }
+  assert.equal((await pending).structuredContent.goal.id, created.goal.id);
+  env.handle.setMetadata = write;
+  assert.equal((await env.invoke({ kind: "pause" })).structuredContent.goal.status, "paused");
+  assert.equal((await env.invoke({ kind: "resume" })).structuredContent.goal.status, "active");
+  assert.equal((await env.invoke({ kind: "complete" })).structuredContent.goal.status, "complete");
+  assert.deepEqual(await env.change(empty, { kind: "set", objective: "Stale" }), { error: "goalChanged" });
+  env.agent.runtimeInfo.sessionId = "session-b";
+  assert.equal((await env.read()).goal, null);
+  env.agent.runtimeInfo.sessionId = "session-a";
+  assert.equal((await env.read()).goal.status, "complete");
+  env.agent.provider = "pi";
+  const pi = pluginGoal.readPluginGoal(env.agent);
+  assert.equal(pi.goal, null);
+  env.agent.provider = "copilot";
+  assert.equal((await env.invoke({ kind: "clear" })).structuredContent.goal, null);
+});
+
+test("Antigravity reads only its segment and reports interrupted or unconfirmed runs", async (context) => {
+  const env = setup(context, "antigravity");
+  const entry = (turnId, seqStart, item) => ({ provider: "antigravity", turnId, seqStart, item });
+  env.entries.push(
+    entry("acp:old", 1, { type: "user_message", text: "/goal Old" }),
+    entry("acp:old", 2, { type: "assistant_message", text: "Done <!-- GOAL_COMPLETE -->" }),
+    entry("acp:current", 3, { type: "tool_call", agentMessage: { text: "/goal Current" } }),
+    entry("acp:current", 4, { type: "assistant_message", text: "Working" }),
+  );
+  env.setSegment(3);
+  env.agent.activeTurn = { turnId: "acp:current" };
+  env.agent.status = "running";
+  assert.equal((await env.read()).goal.status, "active");
+  delete env.agent.activeTurn;
+  env.agent.status = "idle";
+  const unconfirmed = await env.read();
+  assert.equal(unconfirmed.goal, null);
+  assert.equal(unconfirmed.unconfirmed, true);
+  env.entries.push(entry("acp:current", 5, { type: "assistant_message", text: "Done. <!-- GOAL_COMPLETE -->" }));
+  assert.equal((await env.read()).goal.status, "complete");
+  env.setSegment(6);
+  assert.equal((await env.read()).goal, null);
+  env.setPageError("offline");
+  assert.deepEqual(await env.read(), { error: "read" });
+});
+
+test("Antigravity applies changes immediately, pauses and restores the same objective", async (context) => {
+  const env = setup(context, "antigravity");
+  env.agent.status = "running";
+  env.agent.activeTurn = { turnId: "turn-a" };
+  env.setFinishImmediately(false);
+  const running = (await env.invoke({ kind: "create", objective: "Run test" })).structuredContent.goal;
+  assert.equal(running.status, "active");
+  assert.deepEqual(env.sent, ["/goal Run test"]);
+  const paused = await env.change(await env.read(), { kind: "pause" });
+  assert.deepEqual(paused.goal, { ...running, status: "paused" });
+  assert.equal(env.agent.activeTurn, undefined);
+  assert.equal((await env.read()).goal.status, "paused");
+
+  env.agent.status = "running";
+  env.agent.activeTurn = { turnId: "ordinary-chat" };
+  env.setFinishImmediately(true);
+  const completed = (await env.invoke({ kind: "resume" })).structuredContent.goal;
+  assert.equal(completed.status, "complete");
+  assert.equal(completed.objective, "Run test");
+  assert.notEqual(completed.id, running.id);
+  assert.deepEqual(env.sent, ["/goal Run test", "/goal Run test"]);
+  assert.deepEqual(await env.change(paused, { kind: "clear" }), { error: "goalChanged" });
+  assert.equal((await env.change(await env.read(), { kind: "clear" })).goal, null);
+  assert.equal((await env.read()).goal, null);
+
+  env.agent.status = "running";
+  env.agent.activeTurn = { turnId: "request-turn" };
+  assert.equal((await env.invokeRaw({ kind: "create", objective: "Do not interrupt the next turn" }))
+    .structuredContent.change.state, "accepted");
+  env.agent.activeTurn = { turnId: "newer-turn" };
+  await delay(450);
+  assert.equal((await env.invokeRaw({ kind: "read" })).structuredContent.change.error, "antigravityTurnActive");
+
+  const commands = env.handle.commands;
+  env.agent.status = "running";
+  env.agent.activeTurn = { turnId: "old" };
+  env.handle.commands = async () => {
+    env.agent.activeTurn = { turnId: "new" };
+    return commands();
+  };
+  assert.match((await env.invoke({ kind: "set", objective: "Stale request" })).text, /antigravityTurnActive/);
+  env.agent.runtimeInfo.sessionId = "session-b";
+  env.setSegment(env.entries.length + 1);
+  assert.equal((await env.read()).goal, null);
+  assert.equal(env.sent.length, 2);
+});

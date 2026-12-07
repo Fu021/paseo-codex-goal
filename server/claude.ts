@@ -2,7 +2,13 @@ import { open, readdir, realpath } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import { z } from "zod";
-import { GoalError, type Goal } from "../shared/goal";
+import { GoalError, goalSchema, type Goal } from "../shared/goal";
+
+export function claudePauseKey(sessionId: string) {
+  return `codex-goal.claude.pause.${sessionId}`;
+}
+
+export const claudePausedGoal = goalSchema.extend({ status: z.literal("paused") });
 
 const statusRecord = z.object({
   uuid: z.uuid(),
@@ -63,6 +69,7 @@ async function* recentRecords(file: NonNullable<Awaited<ReturnType<typeof openTr
 
 export async function readClaudeGoal(
   cwd: string, configDir: string | undefined, sessionId: string, signal: AbortSignal,
+  paused?: z.infer<typeof claudePausedGoal>,
 ): Promise<{ goal: Goal | null; clearedObjective?: string }> {
   const file = await openTranscript(cwd, configDir, sessionId);
   if (!file) return { goal: null };
@@ -70,6 +77,7 @@ export async function readClaudeGoal(
   let terminal: Pick<Goal, "status" | "reason"> | undefined;
   let condition: string | undefined;
   let foundGoalRecord = false;
+  let clearedObjective: string | undefined;
   try {
     for await (const line of recentRecords(file, signal)) {
       if (!line.includes('"goal_status"')) continue;
@@ -80,7 +88,17 @@ export async function readClaudeGoal(
       if (!parsed.success) throw new GoalError("claudeVersion");
       const { uuid, attachment } = parsed.data;
       if (attachment.sentinel) {
-        if (attachment.met) return { goal: null, clearedObjective: attachment.condition };
+        if (clearedObjective !== undefined) {
+          const matchesPause = paused && !attachment.met && uuid === paused.id && attachment.condition === clearedObjective;
+          return { goal: matchesPause ? paused : null, clearedObjective };
+        }
+        if (attachment.met) {
+          if (!paused || paused.objective !== attachment.condition) {
+            return { goal: null, clearedObjective: attachment.condition };
+          }
+          clearedObjective = attachment.condition;
+          continue;
+        }
         if (condition && attachment.condition !== condition) throw new GoalError("claudeVersion");
         return { goal: { id: uuid, objective: attachment.condition, status: "active", seconds: null, ...terminal } };
       }
@@ -91,6 +109,7 @@ export async function readClaudeGoal(
         else if (attachment.met) terminal = { status: "complete" };
       }
     }
+    if (clearedObjective !== undefined) return { goal: null, clearedObjective };
     if (foundGoalRecord) throw new GoalError("claudeVersion");
     return { goal: null };
   } finally {

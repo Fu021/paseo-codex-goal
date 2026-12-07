@@ -1,8 +1,8 @@
 {
   "name": "codex-goal",
-  "version": "0.1.13",
+  "version": "0.1.14",
   "license": "GPL-3.0-only",
-  "description": "Native Codex, Claude Code, and OpenCode goals in Paseo, with a Goal panel and Goal Manager MCP tool.",
+  "description": "Track native and plugin goals in Paseo with the Goal panel and Goal Manager MCP tool.",
   "repository": {
     "type": "git",
     "url": "git+https://github.com/Fu021/paseo-codex-goal.git"

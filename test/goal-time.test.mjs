@@ -14,10 +14,17 @@ const store = loadTypeScript(new URL("../server/store.ts", import.meta.url), {
 const opencode = loadTypeScript(new URL("../server/opencode.ts", import.meta.url), {
   modules: { "../shared/goal": goal },
 });
+const antigravity = loadTypeScript(new URL("../server/antigravity.ts", import.meta.url), {
+  modules: { "../shared/goal": goal },
+});
+const pluginGoal = loadTypeScript(new URL("../server/plugin-goal.ts", import.meta.url), {
+  modules: { "../shared/goal": goal },
+});
 const { default: contribute } = loadTypeScript(new URL("../index.server.ts", import.meta.url), {
   modules: {
     "./shared/goal": goal, "./shared/shortcuts": shortcuts, "./server/store": store,
     "./server/opencode": opencode, "./server/claude": {},
+    "./server/antigravity": antigravity, "./server/plugin-goal": pluginGoal,
   },
 });
 
@@ -80,7 +87,6 @@ test("goal reads stop estimating on pause, completion, blocking, or turn end and
   context.after(stop);
 
   const request = { provider: "codex", purpose: "interactive", background: false, tools: [], appendSystemPrompt: ["Existing instructions"] };
-  assert.equal(await openSession({ request: { ...request, provider: "pi" } }), undefined);
   assert.equal(await openSession({ request: { ...request, purpose: "history" } }), undefined);
   assert.equal(await openSession({ request: { ...request, background: true } }), undefined);
   const opened = await openSession({ request });

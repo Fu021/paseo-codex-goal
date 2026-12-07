@@ -112,16 +112,6 @@ function GoalPillIcon({ status, chineseLabel = false }: { status: keyof typeof g
 
 const panelStatusIconSize = 22;
 
-export function GoalUnsupportedNotice({ theme, provider }: PluginButtonContentProps & { provider: string }) {
-  const { t } = useTranslation(messages);
-  return (
-    <View style={{ gap: 4 }}>
-      <Text style={{ color: theme.colors.foreground }}>{t("unsupportedProvider", { provider })}</Text>
-      <Text style={{ color: theme.colors.foregroundMuted }}>{t("unsupportedProviderHelp")}</Text>
-    </View>
-  );
-}
-
 function GoalWarningIcon() {
   return (
     <View style={{ flexShrink: 0 }}>
@@ -159,20 +149,22 @@ function GoalIndicator({
   const { state: { data, dataUpdatedAt, error }, readFailed } = useGoal(host.id, agentId, provider);
   const { t, locale } = useTranslation(messages);
   const goal = data?.goal;
-  const status = readFailed ? t("readFailed") : goal ? t(`status.${goal.status}`) : null;
+  const failed = readFailed || data?.unconfirmed;
+  const status = failed ? t("readFailed") : goal ? t(`status.${goal.status}`) : null;
   const { seconds } = useGoalTime(data, dataUpdatedAt, readFailed);
   const elapsed = seconds === undefined ? null : formatDuration(seconds);
   const rounds = goal?.rounds === undefined ? null : t("rounds", { count: goal.rounds });
   const unavailable = error instanceof GoalError && ["openCodeConnection", "unsupported", "claudeVersion"].includes(error.code);
-  const showReadFailure = readFailed && !unavailable && elapsed === null && rounds === null;
+  const showReadFailure = failed && !unavailable && elapsed === null && rounds === null;
   const label = unavailable ? t("pillUnsupportedProvider", { provider: provider === "claude" ? "Claude" : goalProviderName(provider) }) :
     elapsed ?? rounds ?? (showReadFailure ? t("pillReadFailed") : "Goal");
   const title = layout.compact ? "Goal" :
-    ["Codex Goal", status, elapsed ? t("elapsed", { time: elapsed }) : rounds].filter(Boolean).join(" · ");
+    [data?.source === "plugin" ? t("pluginGoal") : "Codex Goal", status, elapsed ? t("elapsed", { time: elapsed }) : rounds]
+      .filter(Boolean).join(" · ");
   useEffect(() => updateButton(label, title), [label, title, updateButton]);
   return (
     <GoalPillIcon
-      status={readFailed ? "unavailable" : goal?.status ?? "unset"}
+      status={failed ? "unavailable" : goal?.status ?? "unset"}
       chineseLabel={showReadFailure && locale.startsWith("zh")}
     />
   );
@@ -332,7 +324,8 @@ function GoalControls({
   const editing = !confirmClear && (Boolean(draft) || !goal);
   const staleDraft = draft && !matchesExpectedGoal(snapshot, draft.base.threadId, draft.base.goal);
   const staleConfirmation = confirmClear && !matchesExpectedGoal(snapshot, confirmClear.threadId, confirmClear.goal);
-  const objective = draft?.objective ?? "";
+  const handoff = !goal && !readFailed ? snapshot.handoff : undefined;
+  const objective = draft?.objective ?? handoff?.objective ?? "";
   const normalized = objective.trim();
   const invalidObjective = provider === "claude" && !isClaudeGoalObjective(normalized)
     ? t("error.claudeObjective")
@@ -345,9 +338,12 @@ function GoalControls({
     setConfirmClear(null);
     mutation.reset();
   };
-  const canPause = provider !== "claude" && goal?.status === "active";
-  const canResume = provider !== "claude" && goal && ["paused", "blocked", "usage_limited"].includes(goal.status);
-  const canClear = goal && (provider !== "claude" || goal.status === "active");
+  const pluginGoal = snapshot.source === "plugin";
+  const canPause = goal?.status === "active";
+  const canResume = goal && (goal.status === "paused" ||
+    (provider !== "claude" && provider !== "antigravity" && ["blocked", "usage_limited"].includes(goal.status)));
+  const canClear = goal && (provider !== "claude" || goal.status === "active" || goal.status === "paused");
+  const replacesGoal = !pluginGoal && provider !== "codex";
   const viewing = !editing && !confirmClear;
   const save = !busy && editing && !staleDraft && normalized && !invalidObjective && normalized !== goal?.objective
     ? () => submit({ kind: "set", objective: normalized }, draft?.base) : undefined;
@@ -356,7 +352,6 @@ function GoalControls({
   const pauseResume = !busy && viewing && (canPause || canResume)
     ? () => submit({ kind: canPause ? "pause" : "resume" }) : undefined;
   const progress = readFailed ? null : snapshot.progress;
-  const handoff = snapshot.handoff;
   const sizingText = objective === "" || objective.endsWith("\n") ? `${objective}\u200B` : objective;
 
   return (
@@ -367,10 +362,11 @@ function GoalControls({
             aria-hidden
             style={[styles.statusTile, { backgroundColor: colors.surface1, borderColor: colors.border }]}
           >
-            <GoalStatusIcon status={goal?.status ?? "unset"} size={panelStatusIconSize} />
+            <GoalStatusIcon status={snapshot.unconfirmed ? "unavailable" : goal?.status ?? "unset"} size={panelStatusIconSize} />
           </View>
           <View style={styles.statusText}>
             <Text style={[styles.statusLabel, { color: colors.foreground, fontWeight: "600" }]}>{goal ? t(`status.${goal.status}`) : t("setup")}</Text>
+            {pluginGoal && <Text style={{ color: colors.foregroundMuted }}>{t("pluginGoal")}</Text>}
             {goal && (
               <GoalTime theme={theme} snapshot={snapshot} receivedAt={state.dataUpdatedAt} stale={readFailed} />
             )}
@@ -380,20 +376,10 @@ function GoalControls({
 
       {editing ? (
         <View>
-          {!draft && !goal && handoff && !readFailed && (
-            <Pressable
-              accessibilityRole="button"
-              onPress={() => setDraft({ objective: handoff.objective, base: snapshot })}
-              style={({ pressed }) => [
-                styles.handoff,
-                { borderColor: colors.border, backgroundColor: pressed ? colors.surface2 : colors.surface1 },
-              ]}
-            >
-              <Text style={[styles.statusLabel, { color: colors.foreground, fontWeight: "600" }]}>
-                {t("bringGoal", { provider: goalProviderName(handoff.provider) })}
-              </Text>
-              <Icon name="ArrowRight" color={colors.foregroundMuted} size={16} />
-            </Pressable>
+          {handoff && !draft && (
+            <Text style={{ color: colors.foregroundMuted, marginBottom: 8 }}>
+              {t("goalFrom", { provider: goalProviderName(handoff.provider) })}
+            </Text>
           )}
           <View>
             <View
@@ -440,7 +426,7 @@ function GoalControls({
         />
       )}
 
-      {readError && <GoalReadError theme={theme} message={readError} />}
+      {(readError || snapshot.unconfirmed) && <GoalReadError theme={theme} message={readError ?? t("error.unconfirmed")} />}
       {actionError && (
         <Text accessibilityLiveRegion="polite" style={{ color: colors.foreground }}>
           {actionError}
@@ -464,7 +450,7 @@ function GoalControls({
             <Action
               {...actionProps}
               icon={goal ? "Check" : "Play"}
-              label={t(!goal ? "action.start" : provider !== "codex" ? "action.replace" :
+              label={t(!goal ? pluginGoal ? "action.save" : "action.start" : replacesGoal ? "action.replace" :
                 goal.status === "active" ? "action.save" : "action.saveAndResume")}
               shortcut={bindings?.save}
               onPress={save}
@@ -482,7 +468,7 @@ function GoalControls({
               <Action {...actionProps} icon="Play" label={t("action.resume")} shortcut={bindings?.pauseResume} onPress={pauseResume} />
             )}
             {goal && (
-              <Action {...actionProps} icon="Pencil" label={t(provider !== "codex" ? "action.replace" : "action.edit")}
+              <Action {...actionProps} icon="Pencil" label={t(replacesGoal ? "action.replace" : "action.edit")}
                 shortcut={bindings?.edit} onPress={edit} />
             )}
             {canClear && (
@@ -666,18 +652,6 @@ const styles = StyleSheet.create({
   overviewBody: {
     padding: 12,
     gap: 12,
-  },
-  handoff: {
-    flexDirection: "row",
-    justifyContent: "space-between",
-    alignItems: "center",
-    minHeight: 44,
-    gap: 8,
-    paddingHorizontal: 12,
-    paddingVertical: 8,
-    marginBottom: 8,
-    borderWidth: 1,
-    borderRadius: 8,
   },
   noteLabel: {
     fontSize: 12,

@@ -13,7 +13,7 @@ export const goalSchema = goalIdentity.extend({
   reason: z.string().optional(),
 });
 
-export const goalProvider = z.enum(["codex", "opencode", "claude"]);
+const goalProvider = z.string().min(1);
 
 export const goalHandoff = z.object({
   provider: goalProvider,
@@ -21,14 +21,20 @@ export const goalHandoff = z.object({
   objective: z.string(),
 });
 
-const goalProviderNames: Record<GoalProvider, string> = {
-  codex: "Codex",
-  opencode: "OpenCode",
-  claude: "Claude Code",
-};
+const goalProviderNames = new Map([
+  ["codex", "Codex"],
+  ["opencode", "OpenCode"],
+  ["claude", "Claude Code"],
+  ["antigravity", "Antigravity"],
+  ["copilot", "GitHub Copilot"],
+  ["hoplite", "Hoplite"],
+  ["muse", "Muse Code"],
+  ["omp", "Oh My Pi"],
+  ["pi", "Pi"],
+]);
 
 export function goalProviderName(provider: GoalProvider) {
-  return goalProviderNames[provider];
+  return goalProviderNames.get(provider) ?? provider;
 }
 
 const progressText = z.string().trim().min(1).max(240);
@@ -50,11 +56,13 @@ export const snapshotSchema = z.object({
   liveSeconds: z.number().int().nonnegative().nullable(),
   progress: goalProgress.nullable().optional(),
   handoff: goalHandoff.optional(),
+  source: z.literal("plugin").optional(),
+  unconfirmed: z.literal(true).optional(),
 });
 
 const goalError = z.enum([
   "unavailable", "read", "busy", "unsupported", "goalChanged", "noGoal", "sessionChanged", "unconfirmed",
-  "progressStatus", "progressWrite",
+  "progressStatus", "progressWrite", "goalWrite", "objectiveLength", "antigravityTurnActive",
   "openCodeConnection", "openCodeObjective", "claudeObjective", "claudeVersion", "claudeTurnActive",
 ]);
 const goalResult = z.union([snapshotSchema, z.object({ error: goalError })]);
