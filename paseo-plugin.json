@@ -1,13 +1,13 @@
 {
   "id": "codex-goal",
   "name": "Codex Goal",
-  "description": "Track native and plugin goals in Paseo with the Goal panel and Goal Manager MCP tool.",
+  "description": "See your agent's current task, full objective, and elapsed time in Paseo's Goal panel.",
   "icon": "assets/icon.png",
   "media": ["assets/market.png", "assets/desktop.png", "assets/mobile.png"],
   "translations": {
     "zh-CN": {
       "name": "Codex Goal",
-      "description": "用 Goal 面板和 Goal Manager MCP 工具在 Paseo 中跟踪原生目标和插件目标。"
+      "description": "在 Paseo 的 Goal 面板查看 Agent 的当前任务、完整目标和累计用时。"
     }
   },
   "requirements": {
