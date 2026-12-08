@@ -112,6 +112,7 @@ function GoalPillIcon({ status, chineseLabel = false }: { status: keyof typeof g
 }
 
 const panelStatusIconSize = 22;
+const objectiveEditorMinHeight = 86;
 
 function GoalWarningIcon() {
   return (
@@ -281,6 +282,7 @@ function GoalControls({
   const key = goalKey(host.id, agentId, provider);
   const [draft, setDraft] = useState<{ objective: string; base: GoalSnapshot } | null>(null);
   const [confirmClear, setConfirmClear] = useState<GoalSnapshot | null>(null);
+  const [objectiveEditorHeight, setObjectiveEditorHeight] = useState(objectiveEditorMinHeight);
   const mutation = useMutation({
     mutationFn: ({ action, base }: { action: GoalAction; base: GoalSnapshot }) => unwrapGoal(change({
       agentId, provider, action, threadId: base.threadId, expected: base.goal,
@@ -358,6 +360,7 @@ function GoalControls({
     ? () => submit({ kind: canPause ? "pause" : "resume" }) : undefined;
   const progress = readFailed ? null : snapshot.progress;
   const sizingText = objective === "" || objective.endsWith("\n") ? `${objective}\u200B` : objective;
+  const objectiveEditorMaxHeight = maxObjectiveHeight ?? 180;
 
   return (
     <GoalKeyboardScope bindings={bindings} actions={{ save, edit, clear, pauseResume, retry }}>
@@ -391,12 +394,14 @@ function GoalControls({
             </Text>
           )}
           <View>
+            {/* The sheet owns native input placement. Measure text without adding a layout row. */}
             <View
               aria-hidden
               accessibilityElementsHidden
               importantForAccessibility="no-hide-descendants"
               pointerEvents="none"
-              style={{ minHeight: 86, maxHeight: maxObjectiveHeight ?? 180, overflow: "hidden", opacity: 0 }}
+              onLayout={({ nativeEvent: { layout: measured } }) => setObjectiveEditorHeight(Math.ceil(measured.height))}
+              style={[styles.editorMeasure, { minHeight: objectiveEditorMinHeight, maxHeight: objectiveEditorMaxHeight }]}
             >
               <Text style={[styles.bodyText, { padding: 11 }]}>{sizingText}</Text>
             </View>
@@ -409,19 +414,17 @@ function GoalControls({
               placeholderTextColor={colors.foregroundMuted}
               value={objective}
               onChangeText={(text) => setDraft({ objective: text, base: draft?.base ?? snapshot })}
-              style={[
-                {
-                  minHeight: 86,
-                  padding: 10,
-                  borderWidth: 1,
-                  borderRadius: 8,
-                  borderColor: colors.border,
-                  color: colors.foreground,
-                  lineHeight: 21,
-                  textAlignVertical: "top",
-                },
-                styles.editor,
-              ]}
+              style={{
+                height: Math.min(objectiveEditorHeight, objectiveEditorMaxHeight),
+                padding: 10,
+                borderWidth: 1,
+                borderRadius: 8,
+                borderColor: colors.border,
+                color: colors.foreground,
+                fontSize: 14,
+                lineHeight: 21,
+                textAlignVertical: "top",
+              }}
             />
           </View>
         </View>
@@ -676,9 +679,13 @@ const styles = StyleSheet.create({
     paddingVertical: 8,
     gap: 8,
   },
-  editor: {
-    ...StyleSheet.absoluteFillObject,
-    fontSize: 14,
+  editorMeasure: {
+    position: "absolute",
+    top: 0,
+    left: 0,
+    right: 0,
+    overflow: "hidden",
+    opacity: 0,
   },
 });
 
