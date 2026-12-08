@@ -202,6 +202,15 @@ test("Claude commands require session capability, protect against stale changes,
 
   agent.status = "running";
   assert.deepEqual(await invoke({ kind: "read" }), { structuredContent: { goal: active.goal, progress: null } });
+  const task = { kind: "task", task: "Review the results" };
+  const report = (goalId, progress = task) => invokeRaw({ kind: "progress", goalId, progress });
+  const timerBeforeProgress = { ...agent.metadata["codex-goal.timer"] };
+  assert.match(instructions, /use progress alone/);
+  assert.equal(tool.input.safeParse({ action: { kind: "progress", goalId: active.goal.id, progress: task } }).success, true);
+  assert.deepEqual((await report(active.goal.id)).structuredContent, { goal: active.goal, progress: task });
+  assert.deepEqual(agent.metadata["codex-goal.timer"], timerBeforeProgress);
+  assert.deepEqual((await read()).progress, task);
+  assert.deepEqual(sent, ["/goal Test results"]);
   assert.deepEqual(await change(active, { kind: "clear" }), { error: "claudeTurnActive" });
   agent.status = "idle";
   assert.deepEqual(await change(active, { kind: "set", objective: "off" }), { error: "claudeObjective" });
@@ -228,6 +237,8 @@ test("Claude commands require session capability, protect against stale changes,
   const created = (await invoke({ kind: "create", objective: "Test from chat" })).structuredContent;
   assert.equal(created.goal.objective, "Test from chat");
   assert.equal(agent.activeTurn, undefined);
+  assert.equal(created.progress, null);
+  assert.match((await report(active.goal.id)).text, /goalChanged/);
 
   await completeCurrent();
   startTurn("append");
@@ -318,7 +329,18 @@ test("Claude commands require session capability, protect against stale changes,
   assert.equal((await read()).goal, null);
   assert.equal(sent.length, commandCount);
 
+  const blockedClaude = await change(await read(), { kind: "set", objective: "Verify publication" });
+  await appendFile(transcript, `${JSON.stringify(record(randomUUID(), {
+    failed: true, met: false, condition: blockedClaude.goal.objective, reason: "Approval required",
+  }))}\n`);
+  assert.equal((await read()).goal.status, "blocked");
+  assert.match((await report(blockedClaude.goal.id)).text, /progressStatus/);
+  const blocker = { kind: "blocked", reason: "The release is staged", userAction: "Approve the staged release" };
+  assert.deepEqual((await report(blockedClaude.goal.id, blocker)).structuredContent.progress, blocker);
+  assert.deepEqual((await read()).progress, blocker);
+
   const source = await change(await read(), { kind: "set", objective: "Keep the handoff paused" });
+  assert.equal(source.progress, null);
   const sourcePaused = await change(source, { kind: "pause" });
   const legacyHandoff = { provider: "claude", threadId: sessionId, objective: sourcePaused.goal.objective };
   agent.metadata["codex-goal.handoff"] = legacyHandoff;

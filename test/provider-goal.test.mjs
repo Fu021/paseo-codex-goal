@@ -189,8 +189,17 @@ test("Antigravity applies changes immediately, pauses and restores the same obje
   const running = (await env.invoke({ kind: "create", objective: "Run test" })).structuredContent.goal;
   assert.equal(running.status, "active");
   assert.deepEqual(env.sent, ["/goal Run test"]);
+  const task = { kind: "task", task: "Run the first test group" };
+  const report = (goalId) => env.invoke({ kind: "progress", goalId, progress: task });
+  const activeTurn = env.agent.activeTurn;
+  assert.deepEqual((await report(running.id)).structuredContent, { goal: running, progress: task });
+  assert.deepEqual((await env.read()).progress, task);
+  assert.equal(env.agent.activeTurn, activeTurn);
+  assert.deepEqual(env.sent, ["/goal Run test"]);
   const paused = await env.change(await env.read(), { kind: "pause" });
   assert.deepEqual(paused.goal, { ...running, status: "paused" });
+  assert.equal(paused.progress, null);
+  assert.match((await report(running.id)).text, /progressStatus/);
   assert.equal(env.agent.activeTurn, undefined);
   assert.equal((await env.read()).goal.status, "paused");
 
@@ -201,6 +210,7 @@ test("Antigravity applies changes immediately, pauses and restores the same obje
   assert.equal(completed.status, "complete");
   assert.equal(completed.objective, "Run test");
   assert.notEqual(completed.id, running.id);
+  assert.equal((await env.read()).progress, null);
   assert.deepEqual(env.sent, ["/goal Run test", "/goal Run test"]);
   assert.deepEqual(await env.change(paused, { kind: "clear" }), { error: "goalChanged" });
   assert.equal((await env.change(await env.read(), { kind: "clear" })).goal, null);
@@ -210,6 +220,7 @@ test("Antigravity applies changes immediately, pauses and restores the same obje
   env.agent.activeTurn = { turnId: "request-turn" };
   assert.equal((await env.invokeRaw({ kind: "create", objective: "Do not interrupt the next turn" }))
     .structuredContent.change.state, "accepted");
+  assert.match((await report(running.id)).text, /busy/);
   env.agent.activeTurn = { turnId: "newer-turn" };
   await delay(450);
   assert.equal((await env.invokeRaw({ kind: "read" })).structuredContent.change.error, "antigravityTurnActive");

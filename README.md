@@ -24,7 +24,7 @@ The **Goal Manager** tool (`goal_manager`) is available in interactive sessions 
 
 Ask Antigravity to create, replace, extend, pause, resume, or clear a native goal. Goal Manager acknowledges the request and immediately dispatches it. The native command can replace the remainder of the current reply. Check the panel or ask again to confirm the outcome.
 
-For plugin goals, ask the agent to create, edit, append to, pause, resume, complete, or clear the goal. It can also save a current-task note. The Paseo host stores the goal by provider and session. For providers without a session ID, it uses the Paseo conversation.
+For plugin goals, ask the agent to create, edit, append to, pause, resume, complete, or clear the goal. The Paseo host stores the goal by provider and session. For providers without a session ID, it uses the Paseo conversation.
 
 Ask Claude Code to create, replace, extend, pause, resume, or clear a goal. Goal Manager acknowledges an approved request and immediately dispatches it. The native command can replace the remainder of the current reply. Appending starts a new native goal with the combined objective. Check the panel or ask again to confirm the outcome.
 
@@ -34,11 +34,9 @@ Ask Codex to “Start a new Goal to run the regression tests” to clear the old
 
 Enable Paseo tool injection under **Settings → your host → Agents** and allow Paseo tools for the provider you use. Existing sessions pick up the tool when they reopen. Calls follow the provider’s MCP approval policy. Codex records completion and blockers through its built-in Goal lifecycle.
 
-The plugin prompts Codex to review the goal after a milestone or when new work arrives. Codex can rewrite it to keep the outcome, requirements, and remaining work visible while trimming completed steps. This keeps the same goal and its elapsed time.
+The plugin prompts agents to review the goal at milestones and when new work arrives. They keep the overall outcome and requirements in the objective, and update the current-task note when they start or switch to a meaningful step. They revise the objective when the deliverable, constraints, or agreed approach changes, or when completed steps can be trimmed.
 
-When you change the plan in chat, Codex checks the saved goal. If the deliverable, requirements, or agreed approach changes, Codex rewrites the full goal and reports the new current task. If only the immediate step changes, Codex updates the current task.
-
-The panel shows the current task when Codex reports one. If the goal is blocked, it can show the reason and what you can do. Choose **Show full goal** to read the objective. Notes are saved on the Paseo host with the active goal ID. Reporting a note leaves the native goal, status, and timer intact.
+The panel shows the current task when the agent reports one. Choose **Show full goal** to read the objective. Codex and Claude Code can also report a blocker note when their native goal is blocked. Notes are saved on the Paseo host with the goal ID and session. Reporting a note leaves the objective, status, and timer intact.
 
 ## Bring a goal across providers
 

@@ -115,8 +115,21 @@ test("OpenCode goal commands use the connected native session and guard stale ch
   const chatGoal = (await invoke({ kind: "create", objective: "Chat goal" })).structuredContent.goal;
   assert.equal(chatGoal.objective, "Chat goal");
   assert.equal((await invoke({ kind: "read" })).structuredContent.goal.id, chatGoal.id);
+  const task = { kind: "task", task: "Read the test report" };
+  const report = (goalId) => invoke({ kind: "progress", goalId, progress: task });
+  assert.match(instructions, /use progress alone/);
+  const commandCount = commands.length;
+  assert.deepEqual((await report(chatGoal.id)).structuredContent, { goal: chatGoal, progress: task });
+  assert.equal(commands.length, commandCount);
+  assert.deepEqual((await read()).progress, task);
   assert.equal((await invoke({ kind: "pause" })).structuredContent.goal.status, "paused");
+  assert.equal((await read()).progress, null);
+  assert.match((await report(chatGoal.id)).text, /progressStatus/);
   assert.equal((await invoke({ kind: "resume" })).structuredContent.goal.status, "active");
+  const replacement = (await invoke({ kind: "set", objective: "Revised chat goal" })).structuredContent;
+  assert.notEqual(replacement.goal.id, chatGoal.id);
+  assert.equal(replacement.progress, null);
+  assert.match((await report(chatGoal.id)).text, /goalChanged/);
   assert.equal((await invoke({ kind: "clear" })).structuredContent.goal, null);
 
   agent.provider = "codex";

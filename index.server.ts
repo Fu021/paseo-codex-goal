@@ -32,6 +32,11 @@ const storedHandoff = goalHandoff.extend({ commandId: z.string().optional() });
 const goalToolName = "goal_manager";
 const goalToolTitle = "Goal Manager";
 const storedProgress = z.object({ threadId: z.string(), goalId: z.string(), progress: goalProgress });
+const progressAction = z.object({
+  kind: z.literal("progress"),
+  goalId: z.string().min(1).describe("The current Goal ID returned by this tool."),
+  progress: goalProgress,
+});
 const newGoalObjective = goalObjective.refine(
   (objective) => Array.from(objective).length <= 4000,
   "The goal cannot exceed 4000 characters.",
@@ -39,9 +44,9 @@ const newGoalObjective = goalObjective.refine(
 const goalMaintenance = [
   "Keep the objective as a concise brief for the remaining work. Preserve the overall outcome, user requirements, current blockers, and any completed results needed for the next steps. Remove finished steps, duplicate notes, and stale details.",
   "When the user changes the plan during an active Goal, read the saved objective and compare it with the new direction. If the change affects the deliverable, scope, constraints, or agreed approach for the remaining work, use set to rewrite the full objective before continuing. Retain requirements that still apply and remove superseded work. Once set is confirmed, report the new current task through progress using the returned Goal ID.",
-  "If only the immediate step changes and the saved objective still describes the work, use progress alone. Keep the same Goal and timer for a change of plan. Use create only when the user asks for a separate new Goal or a timer reset.",
+  "If only the immediate step changes and the saved objective still describes the work, use progress alone. Use create only when starting a new Goal.",
   "Review the objective after a milestone or when new work arrives. If work remains and the brief needs updating, use set to save the full revised objective. Fold new work into that rewrite when the existing objective already needs trimming.",
-  "Use append only for a small independent addition to an objective that is already concise and current. Keep routine progress in the chat.",
+  "If append is available, use it only for a small independent addition to an objective that is already concise and current.",
 ].join(" ");
 const handoffInstructions = "If read offers an objective from a previous provider, create it in this session only if the user asks to bring it over.";
 const codexHandoffInstructions = "If read offers a Claude Code or Antigravity handoff, use action kind handoff when the user asks to bring it over. It preserves the source state and requires an empty destination. Wait for the user's confirmation before adopting any handoff.";
@@ -51,7 +56,7 @@ const goalTrackingInstructions = [
 ].join(" ");
 const progressInstructions = [
   "For a tracked Goal, use the progress action with its current goalId and progress.kind task when you start or switch to a meaningful task. Keep it to one sentence in the user's language. Routine progress belongs in chat.",
-  "Once the native Goal is blocked, use progress.kind blocked to record the concrete reason and, only when the user can resolve it, the exact userAction. Use this action to refresh the panel note if the blocker changes. It never changes the Goal, its state, or its timer.",
+  "When the Goal reports a blocked status, use progress.kind blocked to record the concrete reason and, only when the user can resolve it, the exact userAction. Progress only updates the panel note. It leaves the objective, status, and timer intact.",
   "After resuming, post the task you are taking up. Do not put secrets in progress notes.",
 ].join(" ");
 const codexInstructions = [
@@ -68,13 +73,17 @@ const claudeInstructions = [
   `Use the Paseo tool ${goalToolName} for this session's native Goal. If tool discovery is deferred, search for ${goalToolName}.`,
   `When the user asks to pause, call ${goalToolName} with {"action":{"kind":"pause"}} immediately. When asked to continue, use {"action":{"kind":"resume"}}. If earlier instructions say pause is unavailable, rediscover the tool and inspect its current input schema. Clear only when the user asks to remove the Goal.`,
   goalTrackingInstructions,
+  goalMaintenance,
+  progressInstructions,
   "Use read for the objective, state, and last change result. Use create for a new Goal, set for a replacement, and append for a small addition.",
-  "Apply explicitly requested changes immediately. A change that sends a native command can replace the current chat turn. Call the tool once. The panel or a later read can confirm the outcome.",
+  "Apply explicitly requested changes immediately. A change that sends a native command can replace the current chat turn. After the replacement is confirmed, use its new Goal ID to report progress in the resulting or next turn.",
   handoffInstructions,
 ].join(" ");
 const openCodeInstructions = [
   `Use the Paseo tool ${goalToolName} for this session's native Goal. If tool discovery is deferred, search for ${goalToolName}.`,
   goalTrackingInstructions,
+  goalMaintenance,
+  progressInstructions,
   "Use read to check the objective, status, native round count, and any pause reason. Use create to set a new objective and set to replace the full objective. Both start a new Goal and reset the round count.",
   handoffInstructions,
   "Use pause or clear only when explicitly requested. Resume a manually paused Goal only when the user asks. Use resume to continue the same Goal with a fresh round budget. Report a change only after the tool confirms the native state.",
@@ -82,14 +91,18 @@ const openCodeInstructions = [
 const antigravityInstructions = [
   `Use ${goalToolName} to read the native Antigravity Goal or request a new /goal run. If tool discovery is deferred, search for ${goalToolName}.`,
   goalTrackingInstructions,
-  "Use create to start tracking eligible work or set to replace the objective as the plan changes. Only pause, resume, or clear when the user asks. Pause stops the run and saves its objective. Resume restarts that objective. Changes apply immediately and may replace the current chat turn. Call the tool once. The panel or a later read can confirm the outcome.",
+  goalMaintenance,
+  progressInstructions,
+  "Use create to start tracking eligible work or set to replace the objective as the plan changes. Only pause, resume, or clear when the user asks. Pause stops the run and saves its objective. Resume restarts that objective. A change that sends a native command may replace the current chat turn. After confirmation, report progress using the new Goal ID.",
   handoffInstructions,
 ].join(" ");
 const pluginGoalInstructions = [
   `Use ${goalToolName} to track a Paseo plugin Goal in this conversation. If tool discovery is deferred, search for ${goalToolName}.`,
   goalTrackingInstructions,
+  goalMaintenance,
+  progressInstructions,
   "The plugin stores the objective and status. It does not automatically run, pause, or resume the agent.",
-  "Use create for a new Goal. Use set to revise the full objective with the same ID, or append for a small addition. Both activate the Goal. Use progress with the current Goal ID to save a short current-task note while active. Use complete after verifying the objective is achieved. Only pause, resume, or clear when the user asks.",
+  "Use create for a new Goal. Use set to revise the full objective with the same ID, or append for a small addition. Both activate the Goal. Use complete after verifying the objective is achieved. Only pause, resume, or clear when the user asks.",
   handoffInstructions,
 ].join(" ");
 
@@ -140,11 +153,19 @@ async function inspectGoal(
   const agent = await readAgent(paseo, agentId, provider);
   const threadId = agent.runtimeInfo?.sessionId ?? agent.persistence?.sessionId ?? null;
   const turnStartedAt = agent.status === "running" ? agent.activeTurn?.startedAt ?? null : null;
+  const withProgress = (snapshot: InspectedGoal): InspectedGoal => {
+    if (!snapshot.goal || !threadId) return snapshot;
+    const key = nativeProgressKey(provider, threadId);
+    const entry = storedProgress.safeParse(agent.metadata?.[key]).data;
+    const progress = entry?.threadId === threadId && entry.goalId === snapshot.goal.id &&
+      canReportProgress(snapshot.goal.status, entry.progress) ? entry.progress : null;
+    return { ...snapshot, progress };
+  };
 
   try {
     if (provider === "antigravity") {
       if (checkCapability) await checkGoalCommand(paseo, agentId, provider);
-      return threadId ? await readAntigravityGoal(paseo.agents.ref(agentId), threadId, signal) :
+      return threadId ? withProgress(await readAntigravityGoal(paseo.agents.ref(agentId), threadId, signal)) :
         { threadId, goal: null, liveSeconds: null };
     }
     if (provider !== "codex" && provider !== "claude" && provider !== "opencode") return readPluginGoal(agent);
@@ -154,7 +175,7 @@ async function inspectGoal(
       const connection = openCodeConnection(env);
       if (!threadId) throw new GoalError("unavailable");
       const goal = await readOpenCodeGoal(connection, threadId, signal);
-      return { threadId, goal, liveSeconds: null };
+      return withProgress({ threadId, goal, liveSeconds: null });
     }
     const { config } = await paseo.config.get();
     const env = providerEnvironment.parse(config.providers[provider]?.env) ?? {};
@@ -164,17 +185,14 @@ async function inspectGoal(
         agent.cwd, env.CLAUDE_CONFIG_DIR ?? process.env.CLAUDE_CONFIG_DIR, threadId, signal,
         claudePausedGoal.safeParse(agent.metadata?.[claudePauseKey(threadId)]).data,
       );
-      return { threadId, goal, liveSeconds: null, claudeClearedObjective: clearedObjective };
+      return withProgress({ threadId, goal, liveSeconds: null, claudeClearedObjective: clearedObjective });
     }
     const home = await sqliteHome(env, agent.cwd);
     const goal = await readNativeGoal(home, threadId);
     const liveSeconds = goal?.status === "active" && turnStartedAt
       ? estimateGoalSeconds(goal.seconds, goal.updatedAtMs, turnStartedAt, Date.now())
       : null;
-    const entry = storedProgress.safeParse(agent.metadata?.[progressMetadataKey]).data;
-    const progress = goal && entry?.threadId === threadId && entry.goalId === goal.id &&
-      canReportProgress(goal.status, entry.progress) ? entry.progress : null;
-    return { threadId, goal, liveSeconds, progress };
+    return withProgress({ threadId, goal, liveSeconds });
   } catch (error) {
     if (error instanceof GoalError) throw error;
     signal.throwIfAborted();
@@ -212,6 +230,10 @@ async function applyOpenCodeEdit(
     if (applied) return after;
   }
   throw new GoalError("unconfirmed");
+}
+
+function nativeProgressKey(provider: GoalProvider, threadId: string) {
+  return provider === "codex" ? progressMetadataKey : `${progressMetadataKey}.${provider}.${threadId}`;
 }
 
 function canReportProgress(status: NonNullable<GoalSnapshot["goal"]>["status"], progress: GoalProgress) {
@@ -723,20 +745,43 @@ export default function contribute(server: PluginServerContext) {
     }
   }
 
-  function reportProgress(paseo: Paseo, agentId: string, goalId: string, progress: GoalProgress, signal: AbortSignal) {
+  function reportProgress(
+    paseo: Paseo, agentId: string, provider: GoalProvider, { goalId, progress }: z.output<typeof progressAction>,
+    signal: AbortSignal, source: "native" | "plugin" = "native",
+  ) {
     return withPendingEdit(agentId, signal, async () => {
-      const before = await inspectGoal(paseo, agentId, "codex", signal);
-      if (!before.goal || !before.threadId) throw new GoalError("noGoal");
+      const request = nativeRequests.get(agentId);
+      if (request && !request.error) throw new GoalError("busy");
+      const before = await inspectGoal(paseo, agentId, provider, signal);
+      if ((before.source === "plugin") !== (source === "plugin")) throw new GoalError("sessionChanged");
+      if (before.unconfirmed) throw new GoalError("unconfirmed");
+      if (!before.goal) throw new GoalError("noGoal");
       if (before.goal.id !== goalId) throw new GoalError("goalChanged");
       if (!canReportProgress(before.goal.status, progress)) throw new GoalError("progressStatus");
-      signal.throwIfAborted();
-      try {
-        await paseo.agents.ref(agentId).setMetadata({ [progressMetadataKey]: { threadId: before.threadId, goalId, progress } });
-      } catch (error) {
-        console.warn("Could not write Codex Goal progress", error instanceof Error ? error.name : "UnknownError");
-        throw new GoalError("progressWrite");
+      const { threadId } = before;
+      const agent = await readAgent(paseo, agentId, provider);
+      if ((agent.runtimeInfo?.sessionId ?? agent.persistence?.sessionId ?? null) !== threadId) {
+        throw new GoalError("sessionChanged");
       }
-      return rememberGoal(paseo, agentId, "codex", { ...before, progress });
+      const handle = paseo.agents.ref(agentId);
+      const snapshot = { ...before, progress };
+      if (source === "plugin") {
+        await writePluginGoal(handle, provider, before, snapshot, signal);
+      } else {
+        if (!threadId) throw new GoalError("noGoal");
+        signal.throwIfAborted();
+        try {
+          await handle.setMetadata({ [nativeProgressKey(provider, threadId)]: { threadId, goalId, progress } });
+        } catch (error) {
+          signal.throwIfAborted();
+          console.warn("Could not write Goal progress", error instanceof Error ? error.name : "UnknownError");
+          throw new GoalError("progressWrite");
+        }
+      }
+      const turnStartedAt = turnStart(agent);
+      const now = Date.now();
+      const timer = syncTimer({ timer: readTimer(agent.metadata), snapshot, provider, intent: "observe", turnStartedAt, now });
+      return applyTimer(snapshot, timer, turnStartedAt, now);
     });
   }
 
@@ -782,11 +827,7 @@ export default function contribute(server: PluginServerContext) {
           kind: z.literal("append"),
           objective: z.string().trim().min(1).describe("A small independent addition to a concise, current objective."),
         }),
-        z.object({
-          kind: z.literal("progress"),
-          goalId: z.string().min(1).describe("The current native Goal ID returned by this tool."),
-          progress: goalProgress,
-        }),
+        progressAction,
         z.object({ kind: z.literal("read") }),
         z.object({ kind: z.literal("handoff") }),
         z.object({ kind: z.enum(["pause", "resume", "clear"]) }),
@@ -796,7 +837,7 @@ export default function contribute(server: PluginServerContext) {
       const editSignal = AbortSignal.any([signal, lifetime.signal]);
       return toolResult(action.kind, () => {
         if (action.kind === "read") return readWithHandoff(paseo, agent.id, "codex", editSignal);
-        if (action.kind === "progress") return reportProgress(paseo, agent.id, action.goalId, action.progress, editSignal);
+        if (action.kind === "progress") return reportProgress(paseo, agent.id, "codex", action, editSignal);
         return applyGoalEdit(paseo, agent.id, action, editSignal);
       });
     },
@@ -812,14 +853,19 @@ export default function contribute(server: PluginServerContext) {
         z.object({ kind: z.literal("set"), objective: newGoalObjective }),
         z.object({ kind: z.literal("append"), objective: z.string().trim().min(1) }),
         z.object({ kind: z.literal("read") }),
+        progressAction,
         z.object({ kind: z.enum(["pause", "resume", "clear"]) }),
       ]),
     }),
     execute({ action }, { agent: { id: agentId }, paseo, signal }) {
       const editSignal = AbortSignal.any([signal, lifetime.signal]);
-      return action.kind === "read"
-        ? toolResult("read", () => readWithHandoff(paseo, agentId, "claude", editSignal), "native Goal", agentId)
-        : applyTurnToolEdit(paseo, agentId, "claude", action, editSignal);
+      if (action.kind === "read") {
+        return toolResult("read", () => readWithHandoff(paseo, agentId, "claude", editSignal), "native Goal", agentId);
+      }
+      if (action.kind === "progress") {
+        return toolResult("progress", () => reportProgress(paseo, agentId, "claude", action, editSignal));
+      }
+      return applyTurnToolEdit(paseo, agentId, "claude", action, editSignal);
     },
   });
 
@@ -831,12 +877,14 @@ export default function contribute(server: PluginServerContext) {
       action: z.discriminatedUnion("kind", [
         z.object({ kind: z.enum(["create", "set"]), objective: newGoalObjective }),
         z.object({ kind: z.literal("read") }),
+        progressAction,
         z.object({ kind: z.enum(["pause", "resume", "clear"]) }),
       ]),
     }),
     execute({ action }, { agent, paseo, signal }) {
       const editSignal = AbortSignal.any([signal, lifetime.signal]);
       return toolResult(action.kind, async () => {
+        if (action.kind === "progress") return reportProgress(paseo, agent.id, "opencode", action, editSignal);
         if (action.kind !== "read") return applyGoalEdit(paseo, agent.id, action, editSignal, undefined, "opencode", true);
         const before = await inspectGoal(paseo, agent.id, "opencode", editSignal);
         if (before.source === "plugin") throw new GoalError("sessionChanged");
@@ -853,14 +901,19 @@ export default function contribute(server: PluginServerContext) {
       action: z.discriminatedUnion("kind", [
         z.object({ kind: z.enum(["create", "set", "append"]), objective: newGoalObjective }),
         z.object({ kind: z.literal("read") }),
+        progressAction,
         z.object({ kind: z.enum(["pause", "resume", "clear"]) }),
       ]),
     }),
     execute({ action }, { agent: { id: agentId }, paseo, signal }) {
       const editSignal = AbortSignal.any([signal, lifetime.signal]);
-      return action.kind === "read"
-        ? toolResult("read", () => readWithHandoff(paseo, agentId, "antigravity", editSignal), "native Goal", agentId)
-        : applyTurnToolEdit(paseo, agentId, "antigravity", action, editSignal);
+      if (action.kind === "read") {
+        return toolResult("read", () => readWithHandoff(paseo, agentId, "antigravity", editSignal), "native Goal", agentId);
+      }
+      if (action.kind === "progress") {
+        return toolResult("progress", () => reportProgress(paseo, agentId, "antigravity", action, editSignal));
+      }
+      return applyTurnToolEdit(paseo, agentId, "antigravity", action, editSignal);
     },
   });
 
@@ -874,16 +927,13 @@ export default function contribute(server: PluginServerContext) {
         z.object({ kind: z.literal("read") }),
         z.object({ kind: z.enum(["pause", "resume", "clear"]) }),
         z.object({ kind: z.literal("complete") }),
-        z.object({
-          kind: z.literal("progress"),
-          goalId: z.string().min(1),
-          progress: z.object({ kind: z.literal("task"), task: z.string().trim().min(1).max(240) }),
-        }),
+        progressAction,
       ]),
     }),
     execute({ action }, { agent, paseo, signal }) {
       const editSignal = AbortSignal.any([signal, lifetime.signal]);
       return toolResult(action.kind, async () => {
+        if (action.kind === "progress") return reportProgress(paseo, agent.id, agent.provider, action, editSignal, "plugin");
         if (action.kind === "read") {
           const before = await inspectGoal(paseo, agent.id, agent.provider, editSignal);
           if (before.source !== "plugin") throw new GoalError("sessionChanged");
@@ -892,18 +942,9 @@ export default function contribute(server: PluginServerContext) {
         return withPendingEdit(agent.id, editSignal, async () => {
           const before = await inspectGoal(paseo, agent.id, agent.provider, editSignal);
           if (before.source !== "plugin") throw new GoalError("sessionChanged");
-          let next: GoalSnapshot;
-          if (action.kind === "progress") {
-            if (!before.goal) throw new GoalError("noGoal");
-            if (before.goal.id !== action.goalId) throw new GoalError("goalChanged");
-            if (!canReportProgress(before.goal.status, action.progress)) throw new GoalError("progressStatus");
-            next = { ...before, progress: action.progress };
-          } else {
-            next = editPluginGoal(before, action);
-          }
+          const next = editPluginGoal(before, action);
           const after = await writePluginGoal(paseo.agents.ref(agent.id), agent.provider, before, next, editSignal);
-          const intent: TimerIntent = action.kind === "progress" ? "observe" :
-            action.kind === "create" || action.kind === "clear" ? action.kind : "carry";
+          const intent: TimerIntent = action.kind === "create" || action.kind === "clear" ? action.kind : "carry";
           return rememberGoal(paseo, agent.id, agent.provider, after, intent, before.goal?.id);
         });
       }, "Paseo plugin Goal");
