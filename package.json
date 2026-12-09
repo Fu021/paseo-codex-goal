@@ -1,6 +1,6 @@
 {
   "name": "codex-goal",
-  "version": "0.1.17",
+  "version": "0.1.18",
   "license": "GPL-3.0-only",
   "description": "See your agent's current task, full objective, and elapsed time in Paseo's Goal panel.",
   "repository": {
