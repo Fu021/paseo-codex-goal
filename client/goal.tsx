@@ -111,7 +111,7 @@ function GoalPillIcon({ status, chineseLabel = false }: { status: keyof typeof g
   );
 }
 
-const panelStatusIconSize = 22;
+const panelStatusIconSize = 20;
 const objectiveEditorMinHeight = 86;
 
 function GoalWarningIcon() {
@@ -364,22 +364,17 @@ function GoalControls({
 
   return (
     <GoalKeyboardScope bindings={bindings} actions={{ save, edit, clear, pauseResume, retry }}>
-      <View style={{ gap: 8 }}>
-        <View style={styles.statusRow}>
-          <View
-            aria-hidden
-            style={[styles.statusTile, { backgroundColor: colors.surface1, borderColor: colors.border }]}
-          >
-            <GoalStatusIcon status={snapshot.unconfirmed ? "unavailable" : goal?.status ?? "unset"} size={panelStatusIconSize} />
-          </View>
-          <View style={styles.statusText}>
-            <Text style={[styles.statusLabel, { color: colors.foreground, fontWeight: "600" }]}>{goal ? t(`status.${goal.status}`) : t("setup")}</Text>
-            {pluginGoal && <Text style={{ color: colors.foregroundMuted }}>{t("pluginGoal")}</Text>}
-            {goal && (
-              <GoalTime theme={theme} snapshot={snapshot} receivedAt={state.dataUpdatedAt} stale={readFailed} />
-            )}
-          </View>
+      <View style={styles.header}>
+        <View aria-hidden style={styles.headerIcon}>
+          <GoalStatusIcon status={snapshot.unconfirmed ? "unavailable" : goal?.status ?? "unset"} size={panelStatusIconSize} />
         </View>
+        <View style={styles.headerText}>
+          <Text style={[styles.title, { color: colors.foreground }]}>{goal ? t(`status.${goal.status}`) : t("setup")}</Text>
+          {pluginGoal && <Text style={[styles.caption, { color: colors.foregroundMuted }]}>{t("pluginGoal")}</Text>}
+        </View>
+        {goal && (
+          <GoalTime theme={theme} snapshot={snapshot} receivedAt={state.dataUpdatedAt} stale={readFailed} />
+        )}
       </View>
 
       {editing ? (
@@ -449,7 +444,7 @@ function GoalControls({
         <Text style={{ color: colors.foreground }}>{t("confirmClear")}</Text>
       )}
 
-      <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8 }}>
+      <View style={[styles.actions, { borderTopColor: colors.border }]}>
         {confirmClear ? (
           <>
             <Action {...actionProps} key="confirm-clear" icon="Trash2" label={t("action.confirmClear")} destructive
@@ -484,7 +479,10 @@ function GoalControls({
                 shortcut={bindings?.edit} onPress={edit} />
             )}
             {canClear && (
-              <Action {...actionProps} icon="Trash2" label={t("action.clear")} shortcut={bindings?.clear} destructive onPress={clear} />
+              <View style={styles.trailingAction}>
+                <Action {...actionProps} icon="Trash2" label={t("action.clear")} shortcut={bindings?.clear} destructive tooltipEnd
+                  onPress={clear} />
+              </View>
             )}
           </>
         )}
@@ -529,18 +527,20 @@ function GoalOverview({ theme, compact, goal, progress, maxHeight }: Pick<Plugin
   );
 
   const content = (
-    <>
+    <View style={styles.overview}>
       {body}
       {progress && (
         <GoalObjectiveDisclosure key={goal.id} theme={theme} compact={compact}>
           {objective}
         </GoalObjectiveDisclosure>
       )}
-    </>
+    </View>
   );
-  const style = [styles.overview, { backgroundColor: colors.surface1, borderColor: colors.border }];
-  return compact ? <View style={style}>{content}</View> : (
-    <ScrollView style={[style, { maxHeight }]}>{content}</ScrollView>
+  return compact ? <View>{content}</View> : (
+    // The inset keeps the host focus ring visible inside the scroll clip.
+    <ScrollView style={[styles.overviewScroll, { maxHeight }]} contentContainerStyle={styles.overviewScrollContent}>
+      {content}
+    </ScrollView>
   );
 }
 
@@ -552,7 +552,6 @@ function GoalObjectiveDisclosure({ theme, compact, children }: Pick<PluginHostPr
   const { colors } = theme;
   const reducedMotion = useReducedMotion();
   const [expanded, setExpanded] = useState(false);
-  const [focused, setFocused] = useState(false);
   const [hovered, setHovered] = useState(false);
   const [contentHeight, setContentHeight] = useState(0);
   const [reveal] = useState(() => new Animated.Value(0));
@@ -581,25 +580,16 @@ function GoalObjectiveDisclosure({ theme, compact, children }: Pick<PluginHostPr
       <Pressable
         accessibilityRole="button"
         aria-expanded={expanded}
-        onFocus={() => setFocused(true)}
-        onBlur={() => setFocused(false)}
         onHoverIn={() => setHovered(true)}
         onHoverOut={() => setHovered(false)}
         onPress={() => setExpanded((value) => !value)}
-        style={({ pressed }) => [
-          styles.objectiveToggle,
-          {
-            minHeight: compact ? 44 : 36,
-            borderColor: focused ? colors.accent : colors.border,
-            backgroundColor: pressed || hovered || focused ? colors.surface2 : colors.surface1,
-          },
-        ]}
+        style={({ pressed }) => [styles.objectiveToggle, { minHeight: compact ? 44 : 28, opacity: pressed ? 0.7 : 1 }]}
       >
-        <Text style={[styles.statusLabel, { color: colors.foreground, fontWeight: "600" }]}>
+        <Text style={[styles.toggleLabel, { color: hovered ? colors.foreground : colors.foregroundMuted }]}>
           {t(expanded ? "hideObjective" : "showObjective")}
         </Text>
         <Animated.View aria-hidden style={{ flexShrink: 0, transform: [{ rotate }] }}>
-          <Icon name="ChevronDown" color={colors.foregroundMuted} size={16} />
+          <Icon name="ChevronDown" color={hovered ? colors.foreground : colors.foregroundMuted} size={14} />
         </Animated.View>
       </Pressable>
       <Animated.View
@@ -611,7 +601,7 @@ function GoalObjectiveDisclosure({ theme, compact, children }: Pick<PluginHostPr
       >
         <View
           onLayout={({ nativeEvent: { layout } }) => setContentHeight(Math.ceil(layout.height))}
-          style={[styles.overviewBody, { position: "absolute", left: 0, right: 0, top: 0 }]}
+          style={[styles.objective, { borderLeftColor: colors.border }]}
         >
           {children}
         </View>
@@ -636,20 +626,31 @@ const styles = StyleSheet.create({
     alignItems: "center",
     gap: 10,
   },
-  statusTile: {
-    width: 36,
-    height: 36,
-    borderWidth: 1,
-    borderRadius: 8,
-    alignItems: "center",
-    justifyContent: "center",
-  },
-  statusText: {
-    flexShrink: 1,
-    gap: 3,
-  },
   statusLabel: {
     flexShrink: 1,
+    includeFontPadding: false,
+  },
+  header: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 10,
+  },
+  headerIcon: {
+    flexShrink: 0,
+  },
+  headerText: {
+    flex: 1,
+    gap: 2,
+  },
+  title: {
+    fontSize: 15,
+    lineHeight: 20,
+    fontWeight: "600",
+    includeFontPadding: false,
+  },
+  caption: {
+    fontSize: 12,
+    lineHeight: 16,
     includeFontPadding: false,
   },
   bodyText: {
@@ -657,27 +658,53 @@ const styles = StyleSheet.create({
     lineHeight: 21,
   },
   overview: {
-    borderWidth: 1,
-    borderRadius: 12,
-    overflow: "hidden",
+    gap: 2,
+  },
+  overviewScroll: {
+    margin: -3,
+  },
+  overviewScrollContent: {
+    padding: 3,
   },
   overviewBody: {
-    padding: 12,
     gap: 12,
   },
   noteLabel: {
     fontSize: 12,
-    fontWeight: "600",
+    fontWeight: "500",
     includeFontPadding: false,
   },
   objectiveToggle: {
+    alignSelf: "flex-start",
+    marginTop: 4,
     flexDirection: "row",
     alignItems: "center",
-    justifyContent: "space-between",
-    borderTopWidth: 1,
-    paddingHorizontal: 12,
-    paddingVertical: 8,
-    gap: 8,
+    gap: 4,
+  },
+  toggleLabel: {
+    fontSize: 13,
+    fontWeight: "500",
+    includeFontPadding: false,
+  },
+  objective: {
+    position: "absolute",
+    left: 0,
+    right: 0,
+    top: 0,
+    paddingLeft: 10,
+    paddingVertical: 2,
+    borderLeftWidth: 2,
+  },
+  actions: {
+    flexDirection: "row",
+    flexWrap: "wrap",
+    alignItems: "center",
+    gap: 4,
+    paddingTop: 8,
+    borderTopWidth: StyleSheet.hairlineWidth,
+  },
+  trailingAction: {
+    marginLeft: "auto",
   },
   editorMeasure: {
     position: "absolute",
@@ -697,7 +724,7 @@ function GoalTime({
   const rounds = snapshot.goal?.rounds;
   if (seconds === undefined && rounds === undefined) return null;
   return (
-    <Text style={[styles.statusLabel, { color: theme.colors.foregroundMuted, fontVariant: ["tabular-nums"] }]}>
+    <Text style={[styles.caption, { flexShrink: 0, fontSize: 13, color: theme.colors.foregroundMuted, fontVariant: ["tabular-nums"] }]}>
       {[
         seconds === undefined ? undefined : t("elapsed", { time: formatDuration(seconds) }),
         rounds === undefined ? undefined : t("rounds", { count: rounds }),
@@ -712,7 +739,7 @@ function webShortcutProps(shortcut: string | undefined) {
 }
 
 function Action({
-  theme, compact, icon, label, destructive, onPress, shortcut, focusOnMount,
+  theme, compact, icon, label, destructive, onPress, shortcut, focusOnMount, tooltipEnd,
 }: Pick<PluginHostProps, "theme"> & {
   compact: boolean;
   icon: string;
@@ -721,6 +748,7 @@ function Action({
   onPress?: () => void;
   shortcut?: string;
   focusOnMount?: boolean;
+  tooltipEnd?: boolean;
 }) {
   const { colors } = theme;
   const { t } = useTranslation(messages);
@@ -745,18 +773,16 @@ function Action({
         onHoverIn={() => setHovered(true)}
         onHoverOut={() => setHovered(false)}
         style={({ pressed }) => ({
-          width: compact ? 44 : 40,
+          width: compact ? 44 : 36,
           height,
           borderRadius: 8,
-          borderWidth: 1,
-          borderColor: colors.border,
           alignItems: "center",
           justifyContent: "center",
-          backgroundColor: hovered || pressed ? colors.surface2 : colors.surface1,
-          opacity: disabled ? 0.55 : 1,
+          backgroundColor: !disabled && (hovered || pressed) ? colors.surface2 : "transparent",
+          opacity: disabled ? 0.4 : 1,
         })}
       >
-        <Icon name={icon} size={20} color={destructive ? colors.statusDanger : colors.foreground} />
+        <Icon name={icon} size={compact ? 20 : 18} color={destructive ? colors.statusDanger : colors.foreground} />
       </Pressable>
       {hovered && (
         <View
@@ -765,7 +791,7 @@ function Action({
           style={{
             position: "absolute",
             bottom: height + 4,
-            left: 0,
+            ...(tooltipEnd ? { right: 0 } : { left: 0 }),
             paddingHorizontal: 8,
             paddingVertical: 5,
             borderRadius: 5,
