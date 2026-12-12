@@ -113,6 +113,9 @@ function GoalPillIcon({ status, chineseLabel = false }: { status: keyof typeof g
 
 const panelStatusIconSize = 20;
 const objectiveEditorMinHeight = 86;
+const objectiveEditorPadding = 10;
+const objectiveLineHeight = 21;
+const handoffEditorMaxHeight = 5 * objectiveLineHeight + objectiveEditorPadding + 2;
 
 function GoalWarningIcon() {
   return (
@@ -208,14 +211,14 @@ export function GoalPopover(props: PluginButtonContentProps & { provider: GoalPr
         keyboardShouldPersistTaps="handled"
         onContentSizeChange={(_, contentHeight) => setCompactContentHeight(Math.ceil(contentHeight))}
         style={{ flexGrow: 0, flexShrink: 0, height: panelHeight }}
-        contentContainerStyle={{ paddingBottom: 8 }}
+        contentContainerStyle={{ paddingHorizontal: 12, paddingBottom: 8 }}
       >
         {contents}
       </ScrollView>
     );
   }
   return (
-    <View style={{ width: Math.min(394, Math.max(0, width - 56)) }}>
+    <View style={[styles.popover, { width: Math.min(394, Math.max(0, width - 56)) }]}>
       {contents}
     </View>
   );
@@ -360,7 +363,8 @@ function GoalControls({
     ? () => submit({ kind: canPause ? "pause" : "resume" }) : undefined;
   const progress = readFailed ? null : snapshot.progress;
   const sizingText = objective === "" || objective.endsWith("\n") ? `${objective}\u200B` : objective;
-  const objectiveEditorMaxHeight = maxObjectiveHeight ?? 180;
+  const editorHeightLimit = maxObjectiveHeight ?? 180;
+  const objectiveEditorMaxHeight = displayedHandoff ? Math.min(handoffEditorMaxHeight, editorHeightLimit) : editorHeightLimit;
 
   return (
     <GoalKeyboardScope bindings={bindings} actions={{ save, edit, clear, pauseResume, retry }}>
@@ -380,7 +384,7 @@ function GoalControls({
       {editing ? (
         <View>
           {displayedHandoff && (
-            <Text style={{ color: colors.foregroundMuted, marginBottom: 8 }}>
+            <Text style={[styles.caption, { color: colors.foregroundMuted, marginBottom: 6 }]}>
               {codexHandoff?.status ? t("goalFromStatus", {
                 provider: goalProviderName(codexHandoff.provider), status: t(`status.${codexHandoff.status}`),
               }) : t("goalFrom", { provider: goalProviderName(displayedHandoff.provider) })}
@@ -398,7 +402,7 @@ function GoalControls({
               onLayout={({ nativeEvent: { layout: measured } }) => setObjectiveEditorHeight(Math.ceil(measured.height))}
               style={[styles.editorMeasure, { minHeight: objectiveEditorMinHeight, maxHeight: objectiveEditorMaxHeight }]}
             >
-              <Text style={[styles.bodyText, { padding: 11 }]}>{sizingText}</Text>
+              <Text style={[styles.bodyText, { padding: objectiveEditorPadding + 1 }]}>{sizingText}</Text>
             </View>
             <TextInput
               accessibilityLabel={t("objective")}
@@ -411,13 +415,13 @@ function GoalControls({
               onChangeText={(text) => setDraft({ objective: text, base: draft?.base ?? snapshot })}
               style={{
                 height: Math.min(objectiveEditorHeight, objectiveEditorMaxHeight),
-                padding: 10,
+                padding: objectiveEditorPadding,
                 borderWidth: 1,
                 borderRadius: 8,
                 borderColor: colors.border,
                 color: colors.foreground,
                 fontSize: 14,
-                lineHeight: 21,
+                lineHeight: objectiveLineHeight,
                 textAlignVertical: "top",
               }}
             />
@@ -460,6 +464,8 @@ function GoalControls({
               label={t(!goal ? codexHandoff ? "action.adopt" : pluginGoal ? "action.save" : "action.start" : replacesGoal ? "action.replace" :
                 goal.status === "active" ? "action.save" : "action.saveAndResume")}
               shortcut={bindings?.save}
+              showLabel={Boolean(codexHandoff)}
+              tooltipEnd={Boolean(codexHandoff)}
               onPress={save}
             />
             {(goal || staleDraft) && (
@@ -621,6 +627,9 @@ function GoalNote({ theme, label, text }: Pick<PluginHostProps, "theme"> & { lab
 }
 
 const styles = StyleSheet.create({
+  popover: {
+    padding: 12,
+  },
   statusRow: {
     flexDirection: "row",
     alignItems: "center",
@@ -655,7 +664,7 @@ const styles = StyleSheet.create({
   },
   bodyText: {
     fontSize: 14,
-    lineHeight: 21,
+    lineHeight: objectiveLineHeight,
   },
   overview: {
     gap: 2,
@@ -739,7 +748,7 @@ function webShortcutProps(shortcut: string | undefined) {
 }
 
 function Action({
-  theme, compact, icon, label, destructive, onPress, shortcut, focusOnMount, tooltipEnd,
+  theme, compact, icon, label, destructive, onPress, shortcut, focusOnMount, tooltipEnd, showLabel,
 }: Pick<PluginHostProps, "theme"> & {
   compact: boolean;
   icon: string;
@@ -749,6 +758,7 @@ function Action({
   shortcut?: string;
   focusOnMount?: boolean;
   tooltipEnd?: boolean;
+  showLabel?: boolean;
 }) {
   const { colors } = theme;
   const { t } = useTranslation(messages);
@@ -756,12 +766,13 @@ function Action({
   const button = useRef<View>(null);
   const disabled = !onPress;
   const key = shortcutLabel(shortcut);
+  const foreground = showLabel ? colors.accentForeground : destructive ? colors.statusDanger : colors.foreground;
   useEffect(() => {
     if (Platform.OS === "web" && focusOnMount) button.current?.focus();
   }, [focusOnMount]);
   const height = compact ? 44 : 36;
   return (
-    <View style={{ position: "relative", zIndex: hovered ? 1 : 0 }}>
+    <View style={[showLabel && styles.trailingAction, { position: "relative", zIndex: hovered ? 1 : 0 }]}>
       <Pressable
         ref={button}
         {...webShortcutProps(shortcut)}
@@ -773,18 +784,23 @@ function Action({
         onHoverIn={() => setHovered(true)}
         onHoverOut={() => setHovered(false)}
         style={({ pressed }) => ({
-          width: compact ? 44 : 36,
+          width: showLabel ? undefined : compact ? 44 : 36,
           height,
+          flexDirection: "row",
+          gap: 6,
+          paddingHorizontal: showLabel ? 12 : 0,
           borderRadius: 8,
           alignItems: "center",
           justifyContent: "center",
-          backgroundColor: !disabled && (hovered || pressed) ? colors.surface2 : "transparent",
-          opacity: disabled ? 0.4 : 1,
+          backgroundColor: showLabel ? colors.accent :
+            !disabled && (hovered || pressed) ? colors.surface2 : "transparent",
+          opacity: disabled ? 0.4 : showLabel && (hovered || pressed) ? 0.85 : 1,
         })}
       >
-        <Icon name={icon} size={compact ? 20 : 18} color={destructive ? colors.statusDanger : colors.foreground} />
+        <Icon name={icon} size={compact ? 20 : 18} color={foreground} />
+        {showLabel && <Text style={{ color: foreground, fontSize: 13, fontWeight: "600" }}>{label}</Text>}
       </Pressable>
-      {hovered && (
+      {hovered && (!showLabel || key) && (
         <View
           pointerEvents="none"
           aria-hidden
